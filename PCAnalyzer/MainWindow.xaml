@@ -1,0 +1,1090 @@
+<Window x:Class="PCAnalyzer.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="PC Analyzer"
+        Width="1440"
+        Height="920"
+        MinWidth="1100"
+        MinHeight="700"
+        WindowStartupLocation="CenterScreen"
+        Background="#090D15"
+        Foreground="#F2F5FA"
+        FontFamily="Segoe UI Variable Text, Segoe UI">
+    <Window.Resources>
+        <SolidColorBrush x:Key="PanelBrush" Color="#111824" />
+        <SolidColorBrush x:Key="PanelRaisedBrush" Color="#151E2D" />
+        <SolidColorBrush x:Key="BorderBrush" Color="#243148" />
+        <SolidColorBrush x:Key="AccentBrush" Color="#55D6BE" />
+        <SolidColorBrush x:Key="MutedTextBrush" Color="#94A3B8" />
+        <SolidColorBrush x:Key="WarningBrush" Color="#F5C451" />
+        <SolidColorBrush x:Key="DangerBrush" Color="#F26D6D" />
+        <SolidColorBrush x:Key="InputBrush" Color="#172133" />
+        <SolidColorBrush x:Key="InputBorderBrush" Color="#33445F" />
+        <BooleanToVisibilityConverter x:Key="BoolToVisibilityConverter" />
+
+        <Style x:Key="MetricCardStyle" TargetType="Border">
+            <Setter Property="Background" Value="{StaticResource PanelBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource BorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Padding" Value="16,14" />
+            <Setter Property="Margin" Value="6" />
+        </Style>
+
+        <Style x:Key="SectionTitleStyle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="18" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Margin" Value="0,0,0,14" />
+        </Style>
+
+        <Style x:Key="MetricLabelStyle" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource MutedTextBrush}" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+
+        <Style x:Key="HintTextStyle" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource MutedTextBrush}" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+
+        <Style x:Key="MetricValueStyle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="24" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Margin" Value="0,6,0,0" />
+        </Style>
+
+        <Style TargetType="Button">
+            <Setter Property="Background" Value="#1C2840" />
+            <Setter Property="Foreground" Value="#F2F5FA" />
+            <Setter Property="BorderBrush" Value="#33445F" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="16,8" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="ButtonBorder"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="7"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="ButtonBorder" Property="BorderBrush" Value="#55D6BE" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="ButtonBorder" Property="BorderBrush" Value="#FFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="ButtonBorder" Property="Opacity" Value="0.8" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="ButtonBorder" Property="Background" Value="#121A28" />
+                                <Setter TargetName="ButtonBorder" Property="BorderBrush" Value="#1F2A3C" />
+                                <Setter Property="Foreground" Value="#5B6B82" />
+                                <Setter Property="Cursor" Value="Arrow" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="ApplyButtonStyle" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Background" Value="#1F8A70" />
+            <Setter Property="BorderBrush" Value="#2BB394" />
+        </Style>
+
+        <Style x:Key="QuietButtonStyle" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{StaticResource MutedTextBrush}" />
+            <Setter Property="Padding" Value="10,5" />
+            <Setter Property="FontWeight" Value="Normal" />
+        </Style>
+
+        <Style TargetType="TextBox">
+            <Setter Property="Background" Value="{StaticResource InputBrush}" />
+            <Setter Property="Foreground" Value="#F2F5FA" />
+            <Setter Property="BorderBrush" Value="{StaticResource InputBorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="8,5" />
+            <Setter Property="CaretBrush" Value="#55D6BE" />
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border x:Name="InputBorder" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6">
+                            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}"
+                                          HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled"
+                                          Padding="0" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="InputBorder" Property="BorderBrush" Value="#4A6386" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                                <Setter TargetName="InputBorder" Property="BorderBrush" Value="#55D6BE" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="InputBorder" Property="Opacity" Value="0.5" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Settings that persist are shown as switches rather than form checkboxes. -->
+        <Style x:Key="ToggleSwitchStyle" TargetType="CheckBox">
+            <Setter Property="Foreground" Value="#F2F5FA" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <StackPanel Orientation="Horizontal" Background="Transparent">
+                            <Border x:Name="Track" Width="38" Height="21" CornerRadius="10.5"
+                                    Background="#26334A" BorderBrush="#3B506F" BorderThickness="1">
+                                <Ellipse x:Name="Thumb" Width="15" Height="15" Fill="#94A3B8"
+                                         HorizontalAlignment="Left" Margin="2,0,0,0" />
+                            </Border>
+                            <ContentPresenter Margin="10,0,0,0" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Track" Property="Background" Value="#1F8A70" />
+                                <Setter TargetName="Track" Property="BorderBrush" Value="#55D6BE" />
+                                <Setter TargetName="Thumb" Property="Fill" Value="#FFFFFF" />
+                                <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right" />
+                                <Setter TargetName="Thumb" Property="Margin" Value="0,0,2,0" />
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Track" Property="BorderBrush" Value="#55D6BE" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Track" Property="BorderBrush" Value="#FFFFFF" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Thin dark scrollbars; the stock light-gray bar clashed with the dark theme. -->
+        <Style x:Key="ScrollThumbStyle" TargetType="Thumb">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Thumb">
+                        <Border x:Name="ThumbBorder" Background="#33445F" CornerRadius="4" />
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="ThumbBorder" Property="Background" Value="#4A6386" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style TargetType="ScrollBar">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Width" Value="8" />
+            <Setter Property="MinWidth" Value="8" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollBar">
+                        <Track x:Name="PART_Track" IsDirectionReversed="True" Margin="0,2">
+                            <Track.Thumb>
+                                <Thumb Style="{StaticResource ScrollThumbStyle}" />
+                            </Track.Thumb>
+                        </Track>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="Orientation" Value="Horizontal">
+                    <Setter Property="Width" Value="Auto" />
+                    <Setter Property="MinWidth" Value="0" />
+                    <Setter Property="Height" Value="8" />
+                    <Setter Property="MinHeight" Value="8" />
+                    <Setter Property="Template">
+                        <Setter.Value>
+                            <ControlTemplate TargetType="ScrollBar">
+                                <Track x:Name="PART_Track" IsDirectionReversed="False" Margin="2,0">
+                                    <Track.Thumb>
+                                        <Thumb Style="{StaticResource ScrollThumbStyle}" />
+                                    </Track.Thumb>
+                                </Track>
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style x:Key="DarkComboBoxItemStyle" TargetType="ComboBoxItem">
+            <Setter Property="Background" Value="#111824" />
+            <Setter Property="Foreground" Value="#F2F5FA" />
+            <Setter Property="Padding" Value="10,8" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBoxItem">
+                        <Border x:Name="ItemBorder"
+                                Background="{TemplateBinding Background}"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="ItemBorder" Property="Background" Value="#263750" />
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="ItemBorder" Property="Background" Value="#1B5B52" />
+                                <Setter Property="Foreground" Value="#FFFFFF" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="DarkComboBoxStyle" TargetType="ComboBox">
+            <Setter Property="Foreground" Value="#F2F5FA" />
+            <Setter Property="Background" Value="#192438" />
+            <Setter Property="BorderBrush" Value="#3B506F" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="10,7" />
+            <Setter Property="ItemContainerStyle" Value="{StaticResource DarkComboBoxItemStyle}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBox">
+                        <Grid>
+                            <Border x:Name="OuterBorder"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="6">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="34" />
+                                    </Grid.ColumnDefinitions>
+                                    <ContentPresenter Margin="{TemplateBinding Padding}"
+                                                      VerticalAlignment="Center"
+                                                      Content="{TemplateBinding SelectionBoxItem}"
+                                                      ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                                      TextElement.Foreground="{TemplateBinding Foreground}"
+                                                      IsHitTestVisible="False" />
+                                    <Path Grid.Column="1"
+                                          Width="10"
+                                          Height="6"
+                                          HorizontalAlignment="Center"
+                                          VerticalAlignment="Center"
+                                          Fill="#B7C4D6"
+                                          Data="M 0 0 L 5 5 L 10 0 Z"
+                                          IsHitTestVisible="False" />
+                                </Grid>
+                            </Border>
+                            <ToggleButton Background="Transparent"
+                                          BorderThickness="0"
+                                          Focusable="False"
+                                          ClickMode="Press"
+                                          IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border Background="Transparent" />
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <Popup x:Name="PART_Popup"
+                                   IsOpen="{TemplateBinding IsDropDownOpen}"
+                                   Placement="Bottom"
+                                   AllowsTransparency="True"
+                                   Focusable="False"
+                                   PopupAnimation="Fade">
+                                <Border Background="#111824"
+                                        BorderBrush="#3B506F"
+                                        BorderThickness="1"
+                                        CornerRadius="6"
+                                        MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}"
+                                        MaxHeight="280"
+                                        Margin="0,3,0,0">
+                                    <ScrollViewer CanContentScroll="True">
+                                        <ItemsPresenter />
+                                    </ScrollViewer>
+                                </Border>
+                            </Popup>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="OuterBorder" Property="Background" Value="#22314A" />
+                                <Setter TargetName="OuterBorder" Property="BorderBrush" Value="#55D6BE" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                                <Setter TargetName="OuterBorder" Property="BorderBrush" Value="#55D6BE" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="OuterBorder" Property="Opacity" Value="0.5" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style TargetType="ProgressBar">
+            <Setter Property="Height" Value="5" />
+            <Setter Property="Margin" Value="0,10,0,0" />
+            <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+            <Setter Property="Background" Value="#263247" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+
+        <Style TargetType="DataGrid">
+            <Setter Property="Background" Value="{StaticResource PanelBrush}" />
+            <Setter Property="Foreground" Value="#E8EDF5" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="RowBackground" Value="{StaticResource PanelBrush}" />
+            <Setter Property="AlternatingRowBackground" Value="#141D2B" />
+            <Setter Property="HorizontalGridLinesBrush" Value="#1F2A3C" />
+            <Setter Property="VerticalGridLinesBrush" Value="#1F2A3C" />
+            <Setter Property="GridLinesVisibility" Value="Horizontal" />
+            <Setter Property="HeadersVisibility" Value="Column" />
+            <Setter Property="RowHeaderWidth" Value="0" />
+            <Setter Property="AutoGenerateColumns" Value="False" />
+            <Setter Property="CanUserAddRows" Value="False" />
+            <Setter Property="CanUserDeleteRows" Value="False" />
+            <Setter Property="CanUserResizeRows" Value="False" />
+            <Setter Property="IsReadOnly" Value="True" />
+            <Setter Property="SelectionMode" Value="Single" />
+            <Setter Property="SelectionUnit" Value="FullRow" />
+            <Setter Property="ColumnHeaderHeight" Value="36" />
+            <Setter Property="RowHeight" Value="34" />
+        </Style>
+
+        <Style TargetType="DataGridColumnHeader">
+            <Setter Property="Background" Value="#182235" />
+            <Setter Property="Foreground" Value="#A9B6C9" />
+            <Setter Property="BorderBrush" Value="#26344B" />
+            <Setter Property="BorderThickness" Value="0,0,0,1" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Padding" Value="10,0" />
+        </Style>
+
+        <Style TargetType="DataGridCell">
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="10,0" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+
+        <Style TargetType="DataGridRow">
+            <Setter Property="Foreground" Value="#E8EDF5" />
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#1B2B40" />
+                </Trigger>
+                <Trigger Property="IsSelected" Value="True">
+                    <Setter Property="Background" Value="#19504F" />
+                    <Setter Property="Foreground" Value="#FFFFFF" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style TargetType="TabControl">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+
+        <Style TargetType="TabItem">
+            <Setter Property="Foreground" Value="{StaticResource MutedTextBrush}" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="16,8" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TabItem">
+                        <Border x:Name="TabBorder"
+                                Background="Transparent"
+                                BorderBrush="Transparent"
+                                BorderThickness="1"
+                                CornerRadius="7"
+                                Padding="{TemplateBinding Padding}"
+                                Margin="0,0,4,0">
+                            <ContentPresenter ContentSource="Header"
+                                              HorizontalAlignment="Center"
+                                              VerticalAlignment="Center"
+                                              RecognizesAccessKey="True" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="TabBorder" Property="Background" Value="#19283A" />
+                                <Setter Property="Foreground" Value="#FFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="TabBorder" Property="Background" Value="#14302F" />
+                                <Setter TargetName="TabBorder" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+                                <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                                <Setter TargetName="TabBorder" Property="BorderBrush" Value="#FFFFFF" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="22,18,22,18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <Grid Grid.Row="0" Margin="6,0,6,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Orientation="Horizontal">
+                <Image Source="{StaticResource AppLogo}" Width="46" Height="46" VerticalAlignment="Center" />
+                <StackPanel Margin="14,0,0,0" VerticalAlignment="Center">
+                    <TextBlock Text="PC Analyzer"
+                               FontSize="24"
+                               FontWeight="SemiBold" />
+                    <TextBlock Text="Measure game performance, understand trade-offs, apply reversible profiles."
+                               Margin="0,1,0,0"
+                               Foreground="{StaticResource MutedTextBrush}" />
+                </StackPanel>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock Text="{Binding LastUpdated}"
+                           Foreground="{StaticResource MutedTextBrush}"
+                           VerticalAlignment="Center"
+                           Margin="0,0,14,0" />
+                <Button Content="{Binding RefreshButtonText}" Command="{Binding RefreshCommand}" />
+            </StackPanel>
+        </Grid>
+
+        <Grid Grid.Row="1" Margin="0,0,0,10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="2.2*" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="1.25*" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="1.1*" />
+                <ColumnDefinition Width="1.25*" />
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0" Style="{StaticResource MetricCardStyle}">
+                <StackPanel>
+                    <TextBlock Text="PERFORMANCE MODE" Style="{StaticResource MetricLabelStyle}" />
+                    <Grid Margin="0,8,0,0" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <ComboBox ItemsSource="{Binding PerformanceModes}"
+                                  SelectedValuePath="Mode"
+                                  SelectedValue="{Binding SelectedPerformanceMode, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                  IsEnabled="{Binding IsModeSelectionEnabled}"
+                                  Style="{StaticResource DarkComboBoxStyle}">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding DisplayName}" />
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
+                        <Button Grid.Column="1"
+                                Content="Apply"
+                                Command="{Binding ApplyCommand}"
+                                Style="{StaticResource ApplyButtonStyle}"
+                                Margin="8,0,0,0" />
+                    </Grid>
+                    <StackPanel Orientation="Horizontal" Margin="0,9,0,0">
+                        <TextBlock Text="Currently active: " Foreground="{StaticResource MutedTextBrush}" FontSize="11" />
+                        <TextBlock Text="{Binding AppliedModeDisplay}" Foreground="{StaticResource AccentBrush}" FontSize="11" FontWeight="SemiBold" />
+                        <TextBlock Text="  ✓" Foreground="{StaticResource AccentBrush}" FontSize="11" />
+                    </StackPanel>
+                    <TextBlock Text="{Binding ModeSelectionStatus}"
+                               FontSize="11"
+                               Margin="0,4,0,0">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Foreground" Value="#D7A84B" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsSelectedModeApplied}" Value="True">
+                                        <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    <TextBlock Text="{Binding SelectedModeDescription}"
+                               Margin="0,4,0,0"
+                               Style="{StaticResource HintTextStyle}" FontSize="11" />
+                    <Button Content="↺  Restore previous settings"
+                            Command="{Binding RestoreCommand}"
+                            Style="{StaticResource QuietButtonStyle}"
+                            HorizontalAlignment="Left"
+                            Margin="0,8,0,0" />
+                </StackPanel>
+            </Border>
+
+            <Border Grid.Column="1" Style="{StaticResource MetricCardStyle}">
+                <StackPanel>
+                    <TextBlock Text="CPU" Style="{StaticResource MetricLabelStyle}" />
+                    <TextBlock Text="{Binding SystemSnapshot.CpuDisplay}" Style="{StaticResource MetricValueStyle}" />
+                    <ProgressBar Maximum="100"
+                                 Value="{Binding SystemSnapshot.CpuUsagePercent, Mode=OneWay}" />
+                </StackPanel>
+            </Border>
+
+            <Border Grid.Column="2" Style="{StaticResource MetricCardStyle}">
+                <StackPanel>
+                    <TextBlock Text="RAM" Style="{StaticResource MetricLabelStyle}" />
+                    <TextBlock Text="{Binding SystemSnapshot.MemoryDisplay}"
+                               Style="{StaticResource MetricValueStyle}"
+                               FontSize="19" />
+                    <ProgressBar Maximum="100"
+                                 Value="{Binding SystemSnapshot.MemoryUsagePercent, Mode=OneWay}" />
+                </StackPanel>
+            </Border>
+
+            <Border Grid.Column="3" Style="{StaticResource MetricCardStyle}">
+                <StackPanel>
+                    <TextBlock Text="PROCESSES" Style="{StaticResource MetricLabelStyle}" />
+                    <TextBlock Text="{Binding SystemSnapshot.ProcessCount}" Style="{StaticResource MetricValueStyle}" />
+                    <TextBlock Text="Currently visible"
+                               Foreground="{StaticResource MutedTextBrush}"
+                               FontSize="11"
+                               Margin="0,8,0,0" />
+                </StackPanel>
+            </Border>
+
+            <Border Grid.Column="4" Style="{StaticResource MetricCardStyle}">
+                <StackPanel>
+                    <TextBlock Text="POTENTIAL IMPACT" Style="{StaticResource MetricLabelStyle}" />
+                    <TextBlock Text="{Binding PotentialGamingImpactCount}" Style="{StaticResource MetricValueStyle}" />
+                    <TextBlock Text="Processes to review"
+                               Foreground="{StaticResource MutedTextBrush}"
+                               FontSize="11"
+                               Margin="0,8,0,0" />
+                </StackPanel>
+            </Border>
+
+            <Border Grid.Column="5" Style="{StaticResource MetricCardStyle}">
+                <StackPanel>
+                    <TextBlock Text="WINDOWS" Style="{StaticResource MetricLabelStyle}" />
+                    <TextBlock Text="{Binding SystemSnapshot.WindowsDisplay}"
+                               FontSize="15"
+                               FontWeight="SemiBold"
+                               Margin="0,9,0,0"
+                               TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <TabControl Grid.Row="2" Margin="6,0">
+            <TabItem Header="Process Analyzer">
+                <Grid Margin="0,12,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="12" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <Border Grid.Column="0" Style="{StaticResource MetricCardStyle}" Margin="0">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Top" Text="Top CPU" Style="{StaticResource SectionTitleStyle}" />
+                            <DataGrid ItemsSource="{Binding TopCpuProcesses}">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Process" Binding="{Binding Name}" Width="1.25*" />
+                                    <DataGridTextColumn Header="CPU" Binding="{Binding CpuUsagePercent, StringFormat={}{0:F1}%}" Width="70" />
+                                    <DataGridTextColumn Header="Category" Binding="{Binding CategoryDisplay}" Width="1.05*" />
+                                    <DataGridTextColumn Header="Recommendation" Binding="{Binding RecommendationDisplay}" Width="1.35*" />
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </DockPanel>
+                    </Border>
+
+                    <Border Grid.Column="2" Style="{StaticResource MetricCardStyle}" Margin="0">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Top" Text="Top Memory" Style="{StaticResource SectionTitleStyle}" />
+                            <DataGrid ItemsSource="{Binding TopMemoryProcesses}">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Process" Binding="{Binding Name}" Width="1.25*" />
+                                    <DataGridTextColumn Header="Memory" Binding="{Binding MemoryDisplay}" Width="85" />
+                                    <DataGridTextColumn Header="Category" Binding="{Binding CategoryDisplay}" Width="1.05*" />
+                                    <DataGridTextColumn Header="Recommendation" Binding="{Binding RecommendationDisplay}" Width="1.35*" />
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </DockPanel>
+                    </Border>
+                </Grid>
+            </TabItem>
+
+            <TabItem Header="Startup Analyzer">
+                <Border Style="{StaticResource MetricCardStyle}" Margin="0,12,0,0">
+                    <DockPanel>
+                        <Grid DockPanel.Dock="Top" Margin="0,0,0,14">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Text="Startup Applications" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,4" />
+                                <TextBlock Text="Read-only inventory. Recommendations are informational and no entries can be changed here."
+                                           Foreground="{StaticResource MutedTextBrush}" />
+                            </StackPanel>
+                            <TextBlock Grid.Column="1"
+                                       Text="{Binding StartupApplications.Count, StringFormat={}{0} entries}"
+                                       Foreground="{StaticResource MutedTextBrush}"
+                                       VerticalAlignment="Bottom" />
+                        </Grid>
+                        <DataGrid ItemsSource="{Binding StartupApplications}">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="1.1*" />
+                                <DataGridTextColumn Header="Publisher" Binding="{Binding Publisher}" Width="1.15*" />
+                                <DataGridTextColumn Header="Status" Binding="{Binding StatusDisplay}" Width="80" />
+                                <DataGridTextColumn Header="Startup method" Binding="{Binding StartupMethod}" Width="1.2*" />
+                                <DataGridTextColumn Header="Category" Binding="{Binding CategoryDisplay}" Width="1.05*" />
+                                <DataGridTextColumn Header="Gaming relevance" Binding="{Binding GamingRelevance}" Width="1.15*" />
+                                <DataGridTextColumn Header="Recommendation" Binding="{Binding Recommendation}" Width="1.7*" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </DockPanel>
+                </Border>
+            </TabItem>
+
+            <TabItem Header="Optimization Results">
+                <Border Style="{StaticResource MetricCardStyle}" Margin="0,12,0,0">
+                    <DockPanel>
+                        <StackPanel DockPanel.Dock="Top" Margin="0,0,0,14">
+                            <TextBlock Text="Optimization Plan" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,4" />
+                            <TextBlock Text="{Binding OperationStatus}"
+                                       Foreground="{StaticResource MutedTextBrush}"
+                                       TextWrapping="Wrap" />
+                        </StackPanel>
+                        <DataGrid ItemsSource="{Binding OptimizationResults}">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Action" Binding="{Binding ActionName}" Width="1.15*" />
+                                <DataGridTextColumn Header="Risk" Binding="{Binding RiskDisplay}" Width="0.7*" />
+                                <DataGridTextColumn Header="Result" Binding="{Binding StatusDisplay}" Width="0.95*" />
+                                <DataGridTextColumn Header="Details" Binding="{Binding Message}" Width="2.8*" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </DockPanel>
+                </Border>
+            </TabItem>
+
+            <TabItem Header="Live Monitor">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,12,0,0">
+                    <StackPanel>
+                        <Border Style="{StaticResource MetricCardStyle}" Margin="0,0,0,10">
+                            <StackPanel>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <TextBlock Text="Live game counters" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,4" />
+                                        <TextBlock Text="Rolling FPS and memory for the selected game. The in-game overlay draws a small click-through FPS box over the game's top-left corner; nothing is injected into the game."
+                                                   Style="{StaticResource HintTextStyle}" FontSize="12.5" />
+                                        <TextBlock Text="The overlay works in borderless or windowed mode, not exclusive fullscreen, and hides itself during benchmark captures."
+                                                   Style="{StaticResource HintTextStyle}" Margin="0,4,0,0" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Margin="24,4,0,0" VerticalAlignment="Top">
+                                        <CheckBox Content="Live counters"
+                                                  IsChecked="{Binding LiveMetricsEnabled, Mode=TwoWay}"
+                                                  Style="{StaticResource ToggleSwitchStyle}" />
+                                        <CheckBox Content="In-game FPS overlay"
+                                                  IsChecked="{Binding InGameOverlayEnabled, Mode=TwoWay}"
+                                                  Style="{StaticResource ToggleSwitchStyle}" Margin="0,10,0,0" />
+                                    </StackPanel>
+                                </Grid>
+                                <Grid Margin="0,18,0,4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="1*" />
+                                        <ColumnDefinition Width="14" />
+                                        <ColumnDefinition Width="2*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="SEARCH NAME OR PID" Style="{StaticResource MetricLabelStyle}" Margin="0,0,0,5" />
+                                        <TextBox Text="{Binding GameSearchText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                 IsEnabled="{Binding CanEditCaptureSelection}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="SELECT A RUNNING GAME" Style="{StaticResource MetricLabelStyle}" Margin="0,0,0,5" />
+                                        <ComboBox ItemsSource="{Binding CaptureTargets}"
+                                                  SelectedItem="{Binding SelectedCaptureTarget, Mode=TwoWay}"
+                                                  IsEnabled="{Binding CanEditCaptureSelection}"
+                                                  Style="{StaticResource DarkComboBoxStyle}">
+                                            <ComboBox.ItemTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Text="{Binding CaptureDisplay}" />
+                                                </DataTemplate>
+                                            </ComboBox.ItemTemplate>
+                                        </ComboBox>
+                                    </StackPanel>
+                                </Grid>
+                                <TextBlock Text="{Binding CaptureTargetCountDisplay}" Foreground="{StaticResource MutedTextBrush}" FontSize="11" />
+                                <TextBlock Text="{Binding LiveStatus}" Foreground="{StaticResource AccentBrush}"
+                                           TextWrapping="Wrap" Margin="0,12,0,0" />
+                                <Expander Margin="0,8,0,0" Foreground="{StaticResource MutedTextBrush}"
+                                          IsEnabled="{Binding CanEditCaptureSelection}">
+                                    <Expander.Header>
+                                        <TextBlock Text="PresentMon path" Foreground="{StaticResource MutedTextBrush}" FontSize="12" />
+                                    </Expander.Header>
+                                    <Grid Margin="0,8,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox Text="{Binding PresentMonExecutablePath, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                        <Button Grid.Column="1" Content="Browse…" Click="BrowsePresentMon_Click" Margin="8,0,0,0" />
+                                    </Grid>
+                                </Expander>
+                            </StackPanel>
+                        </Border>
+
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="1.1*" />
+                                <ColumnDefinition Width="1*" />
+                                <ColumnDefinition Width="1*" />
+                                <ColumnDefinition Width="1.2*" />
+                                <ColumnDefinition Width="0.8*" />
+                            </Grid.ColumnDefinitions>
+                            <Border Grid.Column="0" Style="{StaticResource MetricCardStyle}" Margin="0,0,5,0">
+                                <StackPanel>
+                                    <TextBlock Text="LIVE FPS" Style="{StaticResource MetricLabelStyle}" />
+                                    <TextBlock Text="{Binding LiveFpsDisplay}" Style="{StaticResource MetricValueStyle}" />
+                                    <TextBlock Text="{Binding LiveFpsBasisDisplay}" Foreground="{StaticResource MutedTextBrush}" Margin="0,8,0,0" />
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Column="1" Style="{StaticResource MetricCardStyle}" Margin="5,0">
+                                <StackPanel>
+                                    <TextBlock Text="GAME RAM" Style="{StaticResource MetricLabelStyle}" />
+                                    <TextBlock Text="{Binding LiveGameRamDisplay}" Style="{StaticResource MetricValueStyle}" FontSize="20" />
+                                    <TextBlock Text="Working set" Foreground="{StaticResource MutedTextBrush}" Margin="0,8,0,0" />
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Column="2" Style="{StaticResource MetricCardStyle}" Margin="5,0">
+                                <StackPanel>
+                                    <TextBlock Text="GAME VRAM" Style="{StaticResource MetricLabelStyle}" />
+                                    <TextBlock Text="{Binding LiveGameVramDisplay}" Style="{StaticResource MetricValueStyle}" FontSize="20" />
+                                    <TextBlock Text="Dedicated usage" Foreground="{StaticResource MutedTextBrush}" Margin="0,8,0,0" />
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Column="3" Style="{StaticResource MetricCardStyle}" Margin="5,0">
+                                <StackPanel>
+                                    <TextBlock Text="SYSTEM RAM" Style="{StaticResource MetricLabelStyle}" />
+                                    <TextBlock Text="{Binding SystemSnapshot.MemoryDisplay}" Style="{StaticResource MetricValueStyle}" FontSize="17" />
+                                    <TextBlock Text="Used / total" Foreground="{StaticResource MutedTextBrush}" Margin="0,8,0,0" />
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Column="4" Style="{StaticResource MetricCardStyle}" Margin="5,0,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="CPU" Style="{StaticResource MetricLabelStyle}" />
+                                    <TextBlock Text="{Binding SystemSnapshot.CpuDisplay}" Style="{StaticResource MetricValueStyle}" />
+                                    <TextBlock Text="System load" Foreground="{StaticResource MutedTextBrush}" Margin="0,8,0,0" />
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+                        <TextBlock Text="Game VRAM comes from Windows per-process GPU counters and can be unavailable or inaccurate on some drivers. FPS comes from PresentMon frame timing; values pause during a benchmark capture."
+                                   Foreground="{StaticResource MutedTextBrush}" FontSize="11"
+                                   TextWrapping="Wrap" Margin="2,11,2,0" />
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
+            <TabItem Header="Game Benchmark">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,12,0,0">
+                    <StackPanel>
+                        <Border Style="{StaticResource MetricCardStyle}" Margin="0,0,0,10">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <TextBlock Text="Compare a real game session" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,4" />
+                                        <TextBlock Text="1  Stand still in one spot     →     2  Capture before     →     3  Apply a profile     →     4  Capture after     ·     repeat 2–3×"
+                                                   Foreground="{StaticResource AccentBrush}" FontWeight="SemiBold" />
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Content="New comparison" Command="{Binding NewComparisonCommand}"
+                                            Style="{StaticResource QuietButtonStyle}" VerticalAlignment="Top"
+                                            ToolTip="Start counting runs from now. Earlier captures stay in history." />
+                                </Grid>
+                                <Grid Margin="0,0,0,4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="1*" />
+                                        <ColumnDefinition Width="14" />
+                                        <ColumnDefinition Width="2*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="SEARCH NAME OR PID" Style="{StaticResource MetricLabelStyle}" Margin="0,0,0,5" />
+                                        <TextBox Text="{Binding GameSearchText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                 IsEnabled="{Binding CanEditCaptureSelection}"
+                                                 ToolTip="Search the scanned processes by name or process ID." />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="SELECT A RUNNING GAME" Style="{StaticResource MetricLabelStyle}" Margin="0,0,0,5" />
+                                        <ComboBox ItemsSource="{Binding CaptureTargets}"
+                                                  SelectedItem="{Binding SelectedCaptureTarget, Mode=TwoWay}"
+                                                  IsEnabled="{Binding CanEditCaptureSelection}"
+                                                  Style="{StaticResource DarkComboBoxStyle}">
+                                            <ComboBox.ItemTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Text="{Binding CaptureDisplay}" />
+                                                </DataTemplate>
+                                            </ComboBox.ItemTemplate>
+                                        </ComboBox>
+                                    </StackPanel>
+                                </Grid>
+                                <TextBlock Text="{Binding CaptureTargetCountDisplay}" Foreground="{StaticResource MutedTextBrush}" FontSize="11" />
+                                <Expander Margin="0,7,0,0" Foreground="{StaticResource MutedTextBrush}"
+                                          IsEnabled="{Binding CanEditCaptureSelection}">
+                                    <Expander.Header>
+                                        <TextBlock Text="Capture tool settings · PresentMon" Foreground="{StaticResource MutedTextBrush}" FontSize="12" />
+                                    </Expander.Header>
+                                    <Grid Margin="0,8,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox Text="{Binding PresentMonExecutablePath, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                 ToolTip="Path to the PresentMon console executable" />
+                                        <Button Grid.Column="1" Content="Browse…" Click="BrowsePresentMon_Click" Margin="8,0,0,0" />
+                                    </Grid>
+                                </Expander>
+                                <StackPanel Orientation="Horizontal" Margin="0,11,0,0">
+                                    <Button Content="Capture before" Command="{Binding CaptureBeforeCommand}"
+                                            Style="{StaticResource ApplyButtonStyle}" />
+                                    <Button Content="Capture after" Command="{Binding CaptureAfterCommand}" Margin="8,0,0,0" />
+                                    <Button Content="Cancel capture" Command="{Binding CancelCaptureCommand}" Margin="8,0,0,0" />
+                                    <TextBlock Text="{Binding CaptureCountdownDisplay}" VerticalAlignment="Center"
+                                               Foreground="{StaticResource AccentBrush}" FontWeight="SemiBold" Margin="14,0,0,0" />
+                                </StackPanel>
+                                <TextBlock Text="{Binding CaptureStatus}" Foreground="{StaticResource AccentBrush}"
+                                           TextWrapping="Wrap" Margin="0,9,0,0" />
+                                <ProgressBar Value="{Binding CaptureProgressPercent, Mode=OneWay}" Maximum="100"
+                                             Visibility="{Binding IsCapturing, Converter={StaticResource BoolToVisibilityConverter}}"
+                                             Margin="0,9,0,0" />
+                            </StackPanel>
+                        </Border>
+
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Border Grid.Column="0" Style="{StaticResource MetricCardStyle}" Margin="0,0,8,0">
+                                <StackPanel>
+                                    <TextBlock Text="BEFORE" Style="{StaticResource MetricLabelStyle}" />
+                                    <TextBlock Text="No baseline yet" FontSize="19" FontWeight="SemiBold" Margin="0,13,0,5">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Foreground" Value="{StaticResource MutedTextBrush}" />
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding BeforeRuns}" Value="{x:Null}">
+                                                        <Setter Property="Visibility" Value="Visible" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                    <StackPanel>
+                                        <StackPanel.Style>
+                                            <Style TargetType="StackPanel">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding BeforeRuns}" Value="{x:Null}">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </StackPanel.Style>
+                                        <TextBlock Text="{Binding BeforeRuns.AverageFpsDisplay}" Style="{StaticResource MetricValueStyle}" />
+                                        <TextBlock Text="{Binding BeforeRuns.RunCountDisplay, StringFormat='Average FPS · {0}'}" Foreground="{StaticResource MutedTextBrush}" />
+                                        <TextBlock Text="{Binding BeforeRuns.OnePercentLowDisplay, StringFormat='1% low (P99): {0}'}" Margin="0,10,0,0" />
+                                        <TextBlock Text="{Binding BeforeRuns.P99Display, StringFormat='P99 frametime: {0}'}" Margin="0,4,0,0" />
+                                        <TextBlock Text="{Binding BeforeRuns.ProfileDisplay}" Style="{StaticResource HintTextStyle}" Margin="0,10,0,0" />
+                                        <TextBlock Text="{Binding BeforeRuns.CapturedAtDisplay}" Style="{StaticResource HintTextStyle}" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Column="1" Style="{StaticResource MetricCardStyle}" Margin="4,0,4,0">
+                                <StackPanel>
+                                    <TextBlock Text="AFTER" Style="{StaticResource MetricLabelStyle}" />
+                                    <TextBlock Text="No follow-up run yet" FontSize="19" FontWeight="SemiBold" Margin="0,13,0,5">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Foreground" Value="{StaticResource MutedTextBrush}" />
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding AfterRuns}" Value="{x:Null}">
+                                                        <Setter Property="Visibility" Value="Visible" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                    <StackPanel>
+                                        <StackPanel.Style>
+                                            <Style TargetType="StackPanel">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding AfterRuns}" Value="{x:Null}">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </StackPanel.Style>
+                                        <TextBlock Text="{Binding AfterRuns.AverageFpsDisplay}" Style="{StaticResource MetricValueStyle}" />
+                                        <TextBlock Text="{Binding AfterRuns.RunCountDisplay, StringFormat='Average FPS · {0}'}" Foreground="{StaticResource MutedTextBrush}" />
+                                        <TextBlock Text="{Binding AfterRuns.OnePercentLowDisplay, StringFormat='1% low (P99): {0}'}" Margin="0,10,0,0" />
+                                        <TextBlock Text="{Binding AfterRuns.P99Display, StringFormat='P99 frametime: {0}'}" Margin="0,4,0,0" />
+                                        <TextBlock Text="{Binding AfterRuns.ProfileDisplay}" Style="{StaticResource HintTextStyle}" Margin="0,10,0,0" />
+                                        <TextBlock Text="{Binding AfterRuns.CapturedAtDisplay}" Style="{StaticResource HintTextStyle}" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Column="2" Style="{StaticResource MetricCardStyle}" Margin="8,0,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="MEASURED CHANGE" Style="{StaticResource MetricLabelStyle}" />
+                                    <TextBlock Text="Awaiting two valid runs" FontSize="19" FontWeight="SemiBold" Margin="0,13,0,5">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Foreground" Value="{StaticResource MutedTextBrush}" />
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding BenchmarkComparison}" Value="{x:Null}">
+                                                        <Setter Property="Visibility" Value="Visible" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                    <StackPanel>
+                                        <StackPanel.Style>
+                                            <Style TargetType="StackPanel">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding BenchmarkComparison}" Value="{x:Null}">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </StackPanel.Style>
+                                        <TextBlock Text="{Binding BenchmarkComparison.AverageFpsChangeDisplay}">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock" BasedOn="{StaticResource MetricValueStyle}">
+                                                    <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding BenchmarkComparison.Verdict}" Value="SceneChanged">
+                                                            <Setter Property="Foreground" Value="#5B6B82" />
+                                                            <Setter Property="TextDecorations" Value="Strikethrough" />
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding BenchmarkComparison.Verdict}" Value="WithinNoise">
+                                                            <Setter Property="Foreground" Value="{StaticResource MutedTextBrush}" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                        <TextBlock Text="Average FPS" Foreground="{StaticResource MutedTextBrush}" />
+                                        <Border CornerRadius="5" Padding="8,4" Margin="0,10,0,0" HorizontalAlignment="Left">
+                                            <Border.Style>
+                                                <Style TargetType="Border">
+                                                    <Setter Property="Background" Value="#14302F" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding BenchmarkComparison.Verdict}" Value="SceneChanged">
+                                                            <Setter Property="Background" Value="#3A1A1F" />
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding BenchmarkComparison.Verdict}" Value="NeedsMoreRuns">
+                                                            <Setter Property="Background" Value="#3A3018" />
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding BenchmarkComparison.Verdict}" Value="WithinNoise">
+                                                            <Setter Property="Background" Value="#1F2A3C" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Border.Style>
+                                            <TextBlock Text="{Binding BenchmarkComparison.VerdictTitle}" FontWeight="SemiBold" FontSize="12">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding BenchmarkComparison.Verdict}" Value="SceneChanged">
+                                                                <Setter Property="Foreground" Value="{StaticResource DangerBrush}" />
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding BenchmarkComparison.Verdict}" Value="NeedsMoreRuns">
+                                                                <Setter Property="Foreground" Value="{StaticResource WarningBrush}" />
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding BenchmarkComparison.Verdict}" Value="WithinNoise">
+                                                                <Setter Property="Foreground" Value="#C7D2E0" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                        </Border>
+                                        <TextBlock Text="{Binding BenchmarkComparison.OnePercentLowChangeDisplay, StringFormat='1% low (P99): {0}'}" Margin="0,10,0,0" />
+                                        <TextBlock Text="{Binding BenchmarkComparison.P99FrametimeChangeDisplay, StringFormat='P99 frametime: {0}'}" Margin="0,5,0,0" />
+                                    </StackPanel>
+                                    <TextBlock Text="{Binding ComparisonStatus}" Style="{StaticResource HintTextStyle}"
+                                               FontSize="12" Margin="0,10,0,0" />
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+        </TabControl>
+
+        <Border Grid.Row="3"
+                Background="#0F1724"
+                BorderBrush="#1F2C41"
+                BorderThickness="1"
+                CornerRadius="8"
+                Padding="12,8"
+                Margin="6,10,6,0">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Border Background="#163D3B" CornerRadius="4" Padding="7,3" Margin="0,0,11,0">
+                    <TextBlock Text="{Binding ActivityDisplay}" Foreground="{StaticResource AccentBrush}"
+                               FontSize="10" FontWeight="SemiBold" />
+                </Border>
+                <TextBlock Grid.Column="1" Text="{Binding StatusMessage}"
+                           Foreground="{StaticResource MutedTextBrush}"
+                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis" FontSize="12" />
+                <TextBlock Grid.Column="2" Text="Only Apply and Restore change system settings"
+                           Foreground="{StaticResource MutedTextBrush}" FontSize="11"
+                           VerticalAlignment="Center" Margin="14,0,0,0" />
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

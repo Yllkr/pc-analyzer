@@ -1,0 +1,1209 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.CompilerServices;
+using System.Windows.Input;
+using System.Windows.Threading;
+using PCAnalyzer.Benchmarking;
+using PCAnalyzer.Models;
+using PCAnalyzer.Optimization;
+using PCAnalyzer.Services;
+
+namespace PCAnalyzer.ViewModels;
+
+public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
+{
+    private readonly ISettingsService _settingsService;
+    private readonly IScanService _scanService;
+    private readonly IApplicationLogger _logger;
+    private readonly IGameDetectionService _gameDetectionService;
+    private readonly PerformanceProfileProvider _profileProvider;
+    private readonly OptimizationEngine _optimizationEngine;
+    private readonly UserSettings _settings;
+    private readonly DispatcherTimer _refreshTimer;
+    private readonly DispatcherTimer _captureProgressTimer;
+    private readonly DispatcherTimer _liveTelemetryTimer;
+    private readonly SemaphoreSlim _liveTransitionGate = new(1, 1);
+    private readonly LiveFpsMonitorService _liveFpsMonitor = new();
+    private readonly GpuMemoryProbe _gpuMemoryProbe = new();
+    private readonly CancellationTokenSource _lifetimeCancellation = new();
+    private readonly object _scanSync = new();
+    private readonly AsyncCommand _refreshCommand;
+    private readonly AsyncCommand _applyCommand;
+    private readonly AsyncCommand _restoreCommand;
+    private readonly AsyncCommand _captureBeforeCommand;
+    private readonly AsyncCommand _captureAfterCommand;
+    private readonly PresentMonCaptureService _captureService = new(new PresentMonCsvReader());
+    private readonly BenchmarkHistoryService _benchmarkHistory = new();
+
+    private CancellationTokenSource? _scanCancellation;
+    private Task _scanQueue = Task.CompletedTask;
+    private long _latestScanRequest;
+    private PerformanceMode _selectedPerformanceMode;
+    private PerformanceMode _appliedPerformanceMode;
+    private SystemSnapshot _systemSnapshot = SystemSnapshot.Empty;
+    private IReadOnlyList<ProcessInfo> _allProcesses = [];
+    private IReadOnlyList<ProcessInfo> _topCpuProcesses = [];
+    private IReadOnlyList<ProcessInfo> _topMemoryProcesses = [];
+    private IReadOnlyList<StartupApp> _startupApplications = [];
+    private IReadOnlyList<OptimizationActionResult> _optimizationResults = [];
+    private IReadOnlyList<ProcessInfo> _captureTargets = [];
+    private IReadOnlyList<ProcessInfo> _eligibleCaptureTargets = [];
+    private ProcessInfo? _selectedCaptureTarget;
+    private string _gameSearchText = string.Empty;
+    private DateTimeOffset _captureStartedAt;
+    private int _captureSecondsRemaining;
+    private IReadOnlyList<BenchmarkRun> _benchmarkRuns = [];
+    private BenchmarkRunSet? _beforeRuns;
+    private BenchmarkRunSet? _afterRuns;
+    private BenchmarkComparison? _benchmarkComparison;
+    private CancellationTokenSource? _captureCancellation;
+    private CancellationTokenSource? _liveCancellation;
+    private Task? _liveMonitorTask;
+    private int _liveRevision;
+    private bool _liveTelemetryBusy;
+    private DateTimeOffset _lastLiveFrameAt;
+    private bool _liveMetricsEnabled;
+    private bool _inGameOverlayEnabled;
+    private string _liveFpsDisplay = "—";
+    private double? _liveFps;
+    private string _liveFpsBasisDisplay = "Waiting for frames";
+    private string _liveGameRamDisplay = "—";
+    private string _liveGameVramDisplay = "—";
+    private string _liveStatus = "Off. Enable live counters after selecting a running game.";
+    private string _presentMonExecutablePath = PresentMonCaptureService.FindInstalledExecutable() ?? string.Empty;
+    private string _captureStatus = "Select a running game to record a 30-second baseline.";
+    private string _comparisonStatus = "Capture a before run, then an after run of the same game and scene.";
+    private int _potentialGamingImpactCount;
+    private string _lastUpdated = "Waiting for first sample";
+    private string _statusMessage = "Monitoring is read-only. Apply is required for approved system changes.";
+    private string _operationStatus = "No optimization has been run in this session.";
+    private bool _isStarted;
+    private bool _isScanning;
+    private bool _isApplying;
+    private bool _isRestoring;
+    private bool _isCapturing;
+
+    public MainViewModel()
+    {
+        var classificationService = new ProcessClassificationService();
+        var processMonitorService = new ProcessMonitorService(classificationService);
+        var systemMonitorService = new SystemMonitorService();
+        var startupAnalyzerService = new StartupAnalyzerService(classificationService);
+        _settingsService = new SettingsService();
+        _logger = new FileApplicationLogger();
+        _scanService = new ScanService(processMonitorService, systemMonitorService, startupAnalyzerService);
+        _gameDetectionService = new GameDetectionService();
+
+        var actionLibrary = new OptimizationActionLibrary();
+        _profileProvider = new PerformanceProfileProvider(actionLibrary);
+        _optimizationEngine = new OptimizationEngine(_settingsService, _logger, actionLibrary);
+
+        _settings = _settingsService.Load();
+        _selectedPerformanceMode = _settings.SelectedPerformanceMode;
+        _appliedPerformanceMode = _settings.AppliedPerformanceMode;
+        _liveMetricsEnabled = _settings.LiveMetricsEnabled;
+        _inGameOverlayEnabled = _settings.InGameOverlayEnabled;
+        if (_settings.ComparisonStartedAt is null)
+        {
+            // Runs from before multi-run comparisons existed were captured without
+            // GPU tracking, so the first comparison starts clean.
+            _settings.ComparisonStartedAt = DateTimeOffset.Now;
+            TrySaveSettings();
+        }
+        if (_liveMetricsEnabled)
+        {
+            _liveStatus = "On. Select a running game to start live counters.";
+        }
+        _benchmarkRuns = _benchmarkHistory.Load();
+        if (string.IsNullOrEmpty(_presentMonExecutablePath))
+        {
+            _captureStatus = "PresentMon was not detected. Browse to its console executable, then select a running game.";
+        }
+
+        _refreshTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromSeconds(3)
+        };
+        _refreshTimer.Tick += RefreshTimer_Tick;
+        _captureProgressTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromSeconds(1)
+        };
+        _captureProgressTimer.Tick += CaptureProgressTimer_Tick;
+        _liveTelemetryTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromSeconds(2)
+        };
+        _liveTelemetryTimer.Tick += LiveTelemetryTimer_Tick;
+
+        _refreshCommand = new AsyncCommand(
+            () => RequestScanAsync(includeStartupApplications: true),
+            () => !IsApplying && !IsRestoring && !IsCapturing,
+            allowConcurrentExecutions: true);
+        _applyCommand = new AsyncCommand(
+            ApplySelectedModeAsync,
+            () => !IsScanning && !IsApplying && !IsRestoring && !IsCapturing);
+        _restoreCommand = new AsyncCommand(
+            RestorePreviousSettingsAsync,
+            () => !IsScanning
+                && !IsApplying
+                && !IsRestoring
+                && !IsCapturing
+                && _settings.AppliedOptimizationStates.Count > 0);
+        _captureBeforeCommand = new AsyncCommand(
+            () => CaptureAsync(BenchmarkStage.Before), CanCapture);
+        _captureAfterCommand = new AsyncCommand(
+            () => CaptureAsync(BenchmarkStage.After), () => CanCapture() && BeforeRuns is not null);
+        CancelCaptureCommand = new DelegateCommand(
+            () => _captureCancellation?.Cancel(), () => IsCapturing);
+        NewComparisonCommand = new DelegateCommand(StartNewComparison, () => !IsCapturing);
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    public IReadOnlyList<PerformanceModeOption> PerformanceModes => PerformanceModeCatalog.All;
+
+    public ICommand RefreshCommand => _refreshCommand;
+
+    public ICommand ApplyCommand => _applyCommand;
+
+    public ICommand RestoreCommand => _restoreCommand;
+
+    public ICommand CaptureBeforeCommand => _captureBeforeCommand;
+
+    public ICommand CaptureAfterCommand => _captureAfterCommand;
+
+    public ICommand CancelCaptureCommand { get; }
+
+    public ICommand NewComparisonCommand { get; }
+
+    public IReadOnlyList<ProcessInfo> CaptureTargets
+    {
+        get => _captureTargets;
+        private set
+        {
+            if (SetField(ref _captureTargets, value))
+            {
+                OnPropertyChanged(nameof(CaptureTargetCountDisplay));
+            }
+        }
+    }
+
+    public string CaptureTargetCountDisplay => $"{CaptureTargets.Count} matching processes";
+
+    public bool LiveMetricsEnabled
+    {
+        get => _liveMetricsEnabled;
+        set
+        {
+            if (_liveMetricsEnabled == value)
+            {
+                return;
+            }
+
+            _settings.LiveMetricsEnabled = value;
+            try
+            {
+                _settingsService.Save(_settings);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                _settings.LiveMetricsEnabled = _liveMetricsEnabled;
+                LiveStatus = "The live counter preference could not be saved. Check application-data access.";
+                return;
+            }
+
+            SetField(ref _liveMetricsEnabled, value);
+            OnPropertyChanged(nameof(OverlayTargetProcessId));
+            if (!value && InGameOverlayEnabled)
+            {
+                InGameOverlayEnabled = false;
+            }
+
+            RefreshLiveMonitoring();
+        }
+    }
+
+    /// <summary>
+    /// Shows live FPS in a click-through window above the game. It needs live counters,
+    /// so turning it on also turns those on.
+    /// </summary>
+    public bool InGameOverlayEnabled
+    {
+        get => _inGameOverlayEnabled;
+        set
+        {
+            if (_inGameOverlayEnabled == value)
+            {
+                return;
+            }
+
+            _settings.InGameOverlayEnabled = value;
+            if (!TrySaveSettings())
+            {
+                _settings.InGameOverlayEnabled = _inGameOverlayEnabled;
+                LiveStatus = "The overlay preference could not be saved. Check application-data access.";
+                return;
+            }
+
+            SetField(ref _inGameOverlayEnabled, value);
+            OnPropertyChanged(nameof(OverlayTargetProcessId));
+            if (value && !LiveMetricsEnabled)
+            {
+                LiveMetricsEnabled = true;
+            }
+        }
+    }
+
+    /// <summary>The game the overlay should follow, or null while it should be hidden.</summary>
+    public int? OverlayTargetProcessId =>
+        InGameOverlayEnabled && LiveMetricsEnabled && !IsCapturing ? SelectedCaptureTarget?.Id : null;
+
+    public string LiveFpsDisplay
+    {
+        get => _liveFpsDisplay;
+        private set => SetField(ref _liveFpsDisplay, value);
+    }
+
+    /// <summary>Latest rolling FPS, or null while no frames are arriving.</summary>
+    public double? LiveFps
+    {
+        get => _liveFps;
+        private set => SetField(ref _liveFps, value);
+    }
+
+    public string LiveFpsBasisDisplay
+    {
+        get => _liveFpsBasisDisplay;
+        private set => SetField(ref _liveFpsBasisDisplay, value);
+    }
+
+    public string LiveGameRamDisplay
+    {
+        get => _liveGameRamDisplay;
+        private set => SetField(ref _liveGameRamDisplay, value);
+    }
+
+    public string LiveGameVramDisplay
+    {
+        get => _liveGameVramDisplay;
+        private set => SetField(ref _liveGameVramDisplay, value);
+    }
+
+    public string LiveStatus
+    {
+        get => _liveStatus;
+        private set => SetField(ref _liveStatus, value);
+    }
+
+    public string GameSearchText
+    {
+        get => _gameSearchText;
+        set
+        {
+            if (SetField(ref _gameSearchText, value ?? string.Empty))
+            {
+                FilterCaptureTargets();
+            }
+        }
+    }
+
+    public ProcessInfo? SelectedCaptureTarget
+    {
+        get => _selectedCaptureTarget;
+        set
+        {
+            if (SetField(ref _selectedCaptureTarget, value))
+            {
+                OnPropertyChanged(nameof(OverlayTargetProcessId));
+                LoadSelectedComparison();
+                UpdateCommandStates();
+                RefreshLiveMonitoring();
+            }
+        }
+    }
+
+    public string PresentMonExecutablePath
+    {
+        get => _presentMonExecutablePath;
+        set
+        {
+            if (SetField(ref _presentMonExecutablePath, value))
+            {
+                UpdateCommandStates();
+                RefreshLiveMonitoring();
+            }
+        }
+    }
+
+    public string CaptureStatus
+    {
+        get => _captureStatus;
+        private set => SetField(ref _captureStatus, value);
+    }
+
+    public string ComparisonStatus
+    {
+        get => _comparisonStatus;
+        private set => SetField(ref _comparisonStatus, value);
+    }
+
+    public BenchmarkRunSet? BeforeRuns
+    {
+        get => _beforeRuns;
+        private set => SetField(ref _beforeRuns, value);
+    }
+
+    public BenchmarkRunSet? AfterRuns
+    {
+        get => _afterRuns;
+        private set => SetField(ref _afterRuns, value);
+    }
+
+    public BenchmarkComparison? BenchmarkComparison
+    {
+        get => _benchmarkComparison;
+        private set => SetField(ref _benchmarkComparison, value);
+    }
+
+    public bool IsCapturing
+    {
+        get => _isCapturing;
+        private set
+        {
+            if (SetField(ref _isCapturing, value))
+            {
+                OnPropertyChanged(nameof(IsModeSelectionEnabled));
+                OnPropertyChanged(nameof(CanEditCaptureSelection));
+                OnPropertyChanged(nameof(OverlayTargetProcessId));
+                OnPropertyChanged(nameof(ActivityDisplay));
+                OnPropertyChanged(nameof(CaptureCountdownDisplay));
+                UpdateCommandStates();
+            }
+        }
+    }
+
+    public bool CanEditCaptureSelection => !IsCapturing;
+
+    public string ActivityDisplay => IsCapturing ? "CAPTURING"
+        : IsApplying ? "APPLYING"
+        : IsRestoring ? "RESTORING"
+        : IsScanning ? "SCANNING"
+        : "READY";
+
+    public int CaptureProgressPercent => IsCapturing
+        ? (int)Math.Clamp(
+            (PresentMonCaptureService.CaptureSeconds - _captureSecondsRemaining) * 100d
+                / PresentMonCaptureService.CaptureSeconds,
+            0,
+            100)
+        : 0;
+
+    public string CaptureCountdownDisplay => IsCapturing
+        ? _captureSecondsRemaining > 0
+            ? $"{_captureSecondsRemaining}s remaining"
+            : "Processing frames…"
+        : string.Empty;
+
+    public PerformanceMode SelectedPerformanceMode
+    {
+        get => _selectedPerformanceMode;
+        set
+        {
+            if (!SetField(ref _selectedPerformanceMode, value))
+            {
+                return;
+            }
+
+            _settings.SelectedPerformanceMode = value;
+            OnPropertyChanged(nameof(SelectedModeDescription));
+            OnPropertyChanged(nameof(ModeSelectionStatus));
+            OnPropertyChanged(nameof(IsSelectedModeApplied));
+            SaveSelectedMode();
+        }
+    }
+
+    public PerformanceMode AppliedPerformanceMode
+    {
+        get => _appliedPerformanceMode;
+        private set
+        {
+            if (!SetField(ref _appliedPerformanceMode, value))
+            {
+                return;
+            }
+
+            OnPropertyChanged(nameof(AppliedModeDisplay));
+            OnPropertyChanged(nameof(ModeSelectionStatus));
+            OnPropertyChanged(nameof(IsSelectedModeApplied));
+        }
+    }
+
+    public string SelectedModeDescription =>
+        PerformanceModeCatalog.Get(SelectedPerformanceMode).Description;
+
+    public string AppliedModeDisplay =>
+        PerformanceModeCatalog.Get(AppliedPerformanceMode).DisplayName;
+
+    public string ModeSelectionStatus => SelectedPerformanceMode == AppliedPerformanceMode
+        ? "Selected mode is currently active."
+        : "Changes have not been applied.";
+
+    public bool IsSelectedModeApplied => SelectedPerformanceMode == AppliedPerformanceMode;
+
+    public SystemSnapshot SystemSnapshot
+    {
+        get => _systemSnapshot;
+        private set => SetField(ref _systemSnapshot, value);
+    }
+
+    public IReadOnlyList<ProcessInfo> TopCpuProcesses
+    {
+        get => _topCpuProcesses;
+        private set => SetField(ref _topCpuProcesses, value);
+    }
+
+    public IReadOnlyList<ProcessInfo> TopMemoryProcesses
+    {
+        get => _topMemoryProcesses;
+        private set => SetField(ref _topMemoryProcesses, value);
+    }
+
+    public IReadOnlyList<StartupApp> StartupApplications
+    {
+        get => _startupApplications;
+        private set => SetField(ref _startupApplications, value);
+    }
+
+    public IReadOnlyList<OptimizationActionResult> OptimizationResults
+    {
+        get => _optimizationResults;
+        private set => SetField(ref _optimizationResults, value);
+    }
+
+    public int PotentialGamingImpactCount
+    {
+        get => _potentialGamingImpactCount;
+        private set => SetField(ref _potentialGamingImpactCount, value);
+    }
+
+    public string LastUpdated
+    {
+        get => _lastUpdated;
+        private set => SetField(ref _lastUpdated, value);
+    }
+
+    public string StatusMessage
+    {
+        get => _statusMessage;
+        private set => SetField(ref _statusMessage, value);
+    }
+
+    public string OperationStatus
+    {
+        get => _operationStatus;
+        private set => SetField(ref _operationStatus, value);
+    }
+
+    public bool IsScanning
+    {
+        get => _isScanning;
+        private set
+        {
+            if (SetField(ref _isScanning, value))
+            {
+                OnPropertyChanged(nameof(RefreshButtonText));
+                OnPropertyChanged(nameof(ActivityDisplay));
+                UpdateCommandStates();
+            }
+        }
+    }
+
+    public bool IsApplying
+    {
+        get => _isApplying;
+        private set
+        {
+            if (SetField(ref _isApplying, value))
+            {
+                OnPropertyChanged(nameof(IsModeSelectionEnabled));
+                OnPropertyChanged(nameof(ActivityDisplay));
+                UpdateCommandStates();
+            }
+        }
+    }
+
+    public bool IsRestoring
+    {
+        get => _isRestoring;
+        private set
+        {
+            if (SetField(ref _isRestoring, value))
+            {
+                OnPropertyChanged(nameof(IsModeSelectionEnabled));
+                OnPropertyChanged(nameof(ActivityDisplay));
+                UpdateCommandStates();
+            }
+        }
+    }
+
+    public bool IsModeSelectionEnabled => !IsApplying && !IsRestoring && !IsCapturing;
+
+    public string RefreshButtonText => IsScanning ? "Restart scan" : "Refresh scan";
+
+    public async Task StartAsync()
+    {
+        if (_isStarted)
+        {
+            return;
+        }
+
+        _isStarted = true;
+        await RequestScanAsync(includeStartupApplications: true);
+        _refreshTimer.Start();
+        RefreshLiveMonitoring();
+    }
+
+    public void Dispose()
+    {
+        _refreshTimer.Stop();
+        _captureProgressTimer.Stop();
+        _liveTelemetryTimer.Stop();
+        _lifetimeCancellation.Cancel();
+        _captureCancellation?.Cancel();
+        _liveCancellation?.Cancel();
+        lock (_scanSync)
+        {
+            _scanCancellation?.Cancel();
+        }
+    }
+
+    private async void RefreshTimer_Tick(object? sender, EventArgs e)
+    {
+        if (!IsScanning && !IsApplying && !IsRestoring && !IsCapturing)
+        {
+            await RequestScanAsync(includeStartupApplications: false);
+        }
+    }
+
+    private void CaptureProgressTimer_Tick(object? sender, EventArgs e)
+    {
+        _captureSecondsRemaining = Math.Max(
+            0,
+            PresentMonCaptureService.CaptureSeconds
+                - (int)(DateTimeOffset.UtcNow - _captureStartedAt).TotalSeconds);
+        OnPropertyChanged(nameof(CaptureProgressPercent));
+        OnPropertyChanged(nameof(CaptureCountdownDisplay));
+    }
+
+    private async void LiveTelemetryTimer_Tick(object? sender, EventArgs e) =>
+        await SampleLiveTelemetryAsync();
+
+    private async Task RequestScanAsync(bool includeStartupApplications)
+    {
+        CancellationTokenSource cancellation = CancellationTokenSource.CreateLinkedTokenSource(
+            _lifetimeCancellation.Token);
+        Task previousScan;
+        Task queuedScan;
+        long requestId;
+
+        lock (_scanSync)
+        {
+            _scanCancellation?.Cancel();
+            previousScan = _scanQueue;
+            _scanCancellation = cancellation;
+            requestId = ++_latestScanRequest;
+            queuedScan = RunQueuedScanAsync(
+                previousScan,
+                requestId,
+                includeStartupApplications,
+                cancellation.Token);
+            _scanQueue = queuedScan;
+        }
+
+        await queuedScan;
+    }
+
+    private async Task RunQueuedScanAsync(
+        Task previousScan,
+        long requestId,
+        bool includeStartupApplications,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            try
+            {
+                await previousScan;
+            }
+            catch (OperationCanceledException)
+            {
+                // A replacement scan waits until the canceled scan has unwound.
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            if (requestId == _latestScanRequest)
+            {
+                IsScanning = true;
+                StatusMessage = "Scanning system state…";
+            }
+
+            await _logger.LogAsync("INFO", "scan_started", $"StartupIncluded={includeStartupApplications}", cancellationToken);
+            ScanResult result = await _scanService.ScanAsync(
+                includeStartupApplications,
+                StartupApplications,
+                cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (requestId != _latestScanRequest)
+            {
+                return;
+            }
+
+            SystemSnapshot = result.SystemSnapshot;
+            _allProcesses = result.AllProcesses;
+            UpdateCaptureTargets();
+            TopCpuProcesses = result.TopCpuProcesses;
+            TopMemoryProcesses = result.TopMemoryProcesses;
+            StartupApplications = result.StartupApplications;
+            PotentialGamingImpactCount = result.PotentialGamingImpactCount;
+            LastUpdated = $"Updated {DateTime.Now:t}";
+            StatusMessage = $"Scan complete · {AppliedModeDisplay} profile active.";
+            await _logger.LogAsync(
+                "INFO",
+                "scan_completed",
+                $"Processes={result.SystemSnapshot.ProcessCount};PotentialImpact={result.PotentialGamingImpactCount}");
+        }
+        catch (OperationCanceledException)
+        {
+            await _logger.LogAsync("INFO", "scan_cancelled", "A newer scan or operation replaced this scan.");
+            if (requestId == _latestScanRequest && !_lifetimeCancellation.IsCancellationRequested)
+            {
+                StatusMessage = "Scan canceled.";
+            }
+        }
+        catch (Exception exception)
+        {
+            await _logger.LogAsync("ERROR", "scan_failed", exception.GetType().Name);
+            if (requestId == _latestScanRequest)
+            {
+                StatusMessage = "The scan could not complete. Existing results were kept.";
+            }
+        }
+        finally
+        {
+            if (requestId == _latestScanRequest)
+            {
+                IsScanning = false;
+            }
+        }
+    }
+
+    private async Task ApplySelectedModeAsync()
+    {
+        IsApplying = true;
+        OptimizationResults = [];
+        PerformanceMode targetMode = SelectedPerformanceMode;
+        OperationStatus = $"Applying {PerformanceModeCatalog.Get(targetMode).DisplayName}…";
+        StatusMessage = "Evaluating approved optimization actions…";
+
+        try
+        {
+            OptimizationPlan plan = _profileProvider.CreatePlan(targetMode);
+            GameProcessInfo? activeGame = _gameDetectionService.DetectActiveGame(_allProcesses);
+            var context = new OptimizationContext(
+                targetMode,
+                SystemSnapshot,
+                _allProcesses,
+                activeGame,
+                _settings);
+            var displayedResults = new List<OptimizationActionResult>();
+            var progress = new Progress<OptimizationActionResult>(result =>
+            {
+                displayedResults.Add(result);
+                OptimizationResults = displayedResults.ToArray();
+                OperationStatus = $"{result.ActionName}: {result.StatusDisplay}";
+            });
+
+            OptimizationExecutionResult execution = await _optimizationEngine.ApplyAsync(
+                plan,
+                context,
+                progress,
+                _lifetimeCancellation.Token);
+            OptimizationResults = execution.ActionResults;
+
+            if (execution.Succeeded)
+            {
+                AppliedPerformanceMode = _settings.AppliedPerformanceMode;
+                int appliedCount = execution.ActionResults.Count(result =>
+                    result.Status is OptimizationResultStatus.Applied or OptimizationResultStatus.Restored);
+                int alreadyCount = execution.ActionResults.Count(result =>
+                    result.Status == OptimizationResultStatus.AlreadyOptimized);
+                OperationStatus = $"{plan.Name} is active — {execution.ActionResults.Count} actions evaluated, {appliedCount} changed, {alreadyCount} already optimized.";
+                StatusMessage = $"{plan.Name} was applied successfully.";
+            }
+            else
+            {
+                OperationStatus = $"{plan.Name} was not marked active because at least one action failed.";
+                StatusMessage = "Apply did not complete successfully. Review the optimization results.";
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            OperationStatus = "Apply canceled. Completed persistent actions remain available to Restore.";
+            StatusMessage = "Apply canceled.";
+        }
+        catch (Exception exception)
+        {
+            await _logger.LogAsync("ERROR", "optimization_ui_failed", exception.GetType().Name);
+            OperationStatus = "Apply failed safely. The selected mode was not marked active.";
+            StatusMessage = "Apply failed. Review the local application log for technical details.";
+        }
+        finally
+        {
+            IsApplying = false;
+            OnPropertyChanged(nameof(ModeSelectionStatus));
+            UpdateCommandStates();
+        }
+    }
+
+    private async Task RestorePreviousSettingsAsync()
+    {
+        IsRestoring = true;
+        OptimizationResults = [];
+        OperationStatus = "Restoring settings changed by PCAnalyzer…";
+        StatusMessage = "Restoring captured previous values…";
+
+        try
+        {
+            var context = new OptimizationContext(
+                AppliedPerformanceMode,
+                SystemSnapshot,
+                _allProcesses,
+                _gameDetectionService.DetectActiveGame(_allProcesses),
+                _settings);
+            var displayedResults = new List<OptimizationActionResult>();
+            var progress = new Progress<OptimizationActionResult>(result =>
+            {
+                displayedResults.Add(result);
+                OptimizationResults = displayedResults.ToArray();
+                OperationStatus = $"{result.ActionName}: {result.StatusDisplay}";
+            });
+
+            IReadOnlyList<OptimizationActionResult> results = await _optimizationEngine.RestoreAllAsync(
+                context,
+                progress,
+                _lifetimeCancellation.Token);
+            OptimizationResults = results;
+
+            if (results.All(result => !result.IsFailure))
+            {
+                AppliedPerformanceMode = _settings.AppliedPerformanceMode;
+                OperationStatus = "All settings changed by PCAnalyzer were restored.";
+                StatusMessage = "Restore completed successfully.";
+            }
+            else
+            {
+                OperationStatus = "Some settings could not be restored. Failed rollback records were retained.";
+                StatusMessage = "Restore needs review.";
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            OperationStatus = "Restore canceled. Unrestored state was retained.";
+            StatusMessage = "Restore canceled.";
+        }
+        catch (Exception exception)
+        {
+            await _logger.LogAsync("ERROR", "restore_ui_failed", exception.GetType().Name);
+            OperationStatus = "Restore failed safely. Saved rollback state was retained where possible.";
+            StatusMessage = "Restore failed. Review the local application log.";
+        }
+        finally
+        {
+            IsRestoring = false;
+            UpdateCommandStates();
+        }
+    }
+
+    private void SaveSelectedMode()
+    {
+        try
+        {
+            _settingsService.Save(_settings);
+            StatusMessage = SelectedPerformanceMode == AppliedPerformanceMode
+                ? "Selected mode is already active."
+                : "Selected mode saved. Press Apply to activate it.";
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            StatusMessage = "The selected mode could not be saved. No system setting was changed.";
+        }
+    }
+
+    private bool CanCapture() =>
+        SelectedCaptureTarget is not null
+        && File.Exists(PresentMonExecutablePath)
+        && !IsScanning
+        && !IsApplying
+        && !IsRestoring
+        && !IsCapturing;
+
+    private void UpdateCaptureTargets()
+    {
+        int? previousId = SelectedCaptureTarget?.Id;
+        ProcessInfo[] currentTargets = PresentMonCaptureService
+            .ExcludeLauncherStubs(_allProcesses.Where(PresentMonCaptureService.IsEligibleTarget).ToArray())
+            .OrderByDescending(process => process.Category == ProcessCategory.Game)
+            .ThenBy(process => process.Name, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        if (currentTargets.Length == _eligibleCaptureTargets.Count
+            && currentTargets.Zip(_eligibleCaptureTargets).All(pair =>
+                pair.First.Id == pair.Second.Id
+                && pair.First.Name == pair.Second.Name
+                && pair.First.Category == pair.Second.Category))
+        {
+            return;
+        }
+
+        _eligibleCaptureTargets = currentTargets;
+        FilterCaptureTargets();
+        if (previousId is not null && _eligibleCaptureTargets.All(process => process.Id != previousId))
+        {
+            CaptureStatus = "The selected game stopped. Select a running process and capture again.";
+        }
+    }
+
+    private void FilterCaptureTargets()
+    {
+        int? previousId = SelectedCaptureTarget?.Id;
+        string search = GameSearchText.Trim();
+        CaptureTargets = string.IsNullOrEmpty(search)
+            ? _eligibleCaptureTargets
+            : _eligibleCaptureTargets.Where(process =>
+                    process.Name.Contains(search, StringComparison.OrdinalIgnoreCase)
+                    || process.Id.ToString(System.Globalization.CultureInfo.InvariantCulture).Contains(search, StringComparison.Ordinal))
+                .ToArray();
+
+        ProcessInfo? selection = CaptureTargets.FirstOrDefault(process => process.Id == previousId);
+        SelectedCaptureTarget = selection;
+    }
+
+    private void LoadSelectedComparison()
+    {
+        string? executable = SelectedCaptureTarget is { } target ? target.Name + ".exe" : null;
+        BenchmarkRun[] runs = executable is null
+            ? []
+            : _benchmarkRuns
+                .Where(run => string.Equals(run.GameExecutable, executable, StringComparison.OrdinalIgnoreCase)
+                    && run.CapturedAt >= (_settings.ComparisonStartedAt ?? DateTimeOffset.MinValue))
+                .ToArray();
+        BeforeRuns = BenchmarkRunSet.From(runs.Where(run => run.Stage == BenchmarkStage.Before));
+        AfterRuns = BenchmarkRunSet.From(runs.Where(run => run.Stage == BenchmarkStage.After));
+        BenchmarkComparison = PCAnalyzer.Benchmarking.BenchmarkComparison.TryCreate(BeforeRuns, AfterRuns);
+        ComparisonStatus = BeforeRuns is null
+            ? "Stand still in one spot, then capture a before run. Repeat each stage 2-3 times, alternating, for a reliable result."
+            : BenchmarkComparison is not null
+                ? BenchmarkComparison.VerdictDetail
+                : AfterRuns is null
+                    ? "Baseline saved. Apply your chosen profile, then capture an after run in the same spot."
+                    : "These runs use different frame measurements or durations. Start a new comparison and capture again.";
+        UpdateCommandStates();
+    }
+
+    private void StartNewComparison()
+    {
+        _settings.ComparisonStartedAt = DateTimeOffset.Now;
+        TrySaveSettings();
+        LoadSelectedComparison();
+        CaptureStatus = "New comparison started. Earlier runs stay in history but no longer count.";
+    }
+
+    private bool TrySaveSettings()
+    {
+        try
+        {
+            _settingsService.Save(_settings);
+            return true;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private async Task CaptureAsync(BenchmarkStage stage)
+    {
+        ProcessInfo? target = SelectedCaptureTarget;
+        if (target is null)
+        {
+            return;
+        }
+
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCancellation.Token);
+        _captureCancellation = cancellation;
+        _captureStartedAt = DateTimeOffset.UtcNow;
+        _captureSecondsRemaining = PresentMonCaptureService.CaptureSeconds;
+        IsCapturing = true;
+        _liveCancellation?.Cancel();
+        _liveTelemetryTimer.Stop();
+        if (LiveMetricsEnabled)
+        {
+            LiveStatus = "Live counters paused during the benchmark capture.";
+        }
+        OnPropertyChanged(nameof(CaptureProgressPercent));
+        _captureProgressTimer.Start();
+        CaptureStatus = $"Capturing {stage.ToString().ToLowerInvariant()} frames for {target.Name}. Keep the same scene visible…";
+
+        try
+        {
+            // PresentMon is also used by the live panel. Finish stopping that
+            // helper before starting a benchmark capture for the same game.
+            await _liveTransitionGate.WaitAsync(cancellation.Token);
+            try
+            {
+                await StopLiveMonitorAsync();
+            }
+            finally
+            {
+                _liveTransitionGate.Release();
+            }
+
+            BenchmarkRun run = await _captureService.CaptureAsync(
+                PresentMonExecutablePath,
+                target,
+                stage,
+                AppliedPerformanceMode,
+                cancellation.Token);
+            _benchmarkHistory.Save(run);
+            _benchmarkRuns = _benchmarkHistory.Load();
+            LoadSelectedComparison();
+            CaptureStatus = $"{stage} capture saved: {run.Metrics.FrameCount:N0} frames, {run.Metrics.AverageFps:F1} average FPS.";
+            await _logger.LogAsync("INFO", "benchmark_saved", $"Stage={stage};Frames={run.Metrics.FrameCount}");
+        }
+        catch (OperationCanceledException)
+        {
+            CaptureStatus = "Capture canceled. No result was saved.";
+        }
+        catch (Exception exception)
+        {
+            CaptureStatus = $"Capture failed: {exception.Message}";
+            await _logger.LogAsync("ERROR", "benchmark_failed", exception.GetType().Name);
+        }
+        finally
+        {
+            _captureProgressTimer.Stop();
+            _captureCancellation = null;
+            IsCapturing = false;
+            RefreshLiveMonitoring();
+        }
+    }
+
+    private void RefreshLiveMonitoring()
+    {
+        int revision = Interlocked.Increment(ref _liveRevision);
+        _ = RefreshLiveMonitoringAsync(revision);
+    }
+
+    private async Task RefreshLiveMonitoringAsync(int revision)
+    {
+        await _liveTransitionGate.WaitAsync();
+        try
+        {
+            await StopLiveMonitorAsync();
+            if (revision != _liveRevision || _lifetimeCancellation.IsCancellationRequested)
+            {
+                return;
+            }
+
+            LiveFpsDisplay = "—";
+            LiveFps = null;
+            LiveFpsBasisDisplay = "Waiting for frames";
+            LiveGameRamDisplay = "—";
+            LiveGameVramDisplay = "—";
+            _lastLiveFrameAt = DateTimeOffset.MinValue;
+
+            if (!LiveMetricsEnabled)
+            {
+                LiveStatus = "Off. Enable live counters after selecting a running game.";
+                return;
+            }
+
+            ProcessInfo? target = SelectedCaptureTarget;
+            if (target is null)
+            {
+                LiveStatus = "On. Select a running game to start live counters.";
+                return;
+            }
+
+            if (!File.Exists(PresentMonExecutablePath))
+            {
+                LiveStatus = "PresentMon was not found. Expand PresentMon path below and select its console executable.";
+                return;
+            }
+
+            if (IsCapturing)
+            {
+                LiveStatus = "Live counters paused during the benchmark capture.";
+                return;
+            }
+
+            var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCancellation.Token);
+            _liveCancellation = cancellation;
+            LiveStatus = $"Connecting to {target.Name}…";
+            _liveTelemetryTimer.Start();
+            _liveMonitorTask = RunLiveMonitorAsync(target, PresentMonExecutablePath, cancellation);
+            _ = SampleLiveTelemetryAsync();
+        }
+        catch (Exception exception)
+        {
+            LiveStatus = $"Live counters could not start: {exception.Message}";
+        }
+        finally
+        {
+            _liveTransitionGate.Release();
+        }
+    }
+
+    private async Task StopLiveMonitorAsync()
+    {
+        CancellationTokenSource? cancellation = _liveCancellation;
+        Task? monitorTask = _liveMonitorTask;
+        _liveCancellation = null;
+        _liveMonitorTask = null;
+        _liveTelemetryTimer.Stop();
+        if (cancellation is null)
+        {
+            return;
+        }
+
+        cancellation.Cancel();
+        if (monitorTask is not null)
+        {
+            await monitorTask;
+        }
+
+        cancellation.Dispose();
+    }
+
+    private async Task RunLiveMonitorAsync(
+        ProcessInfo target,
+        string presentMonPath,
+        CancellationTokenSource cancellation)
+    {
+        var progress = new Progress<LiveFpsSample>(sample =>
+        {
+            if (_liveCancellation != cancellation || !LiveMetricsEnabled || IsCapturing)
+            {
+                return;
+            }
+
+            _lastLiveFrameAt = sample.ReceivedAt;
+            LiveFpsDisplay = $"{sample.Fps:F0} FPS";
+            LiveFps = sample.Fps;
+            LiveFpsBasisDisplay = sample.Basis;
+            LiveStatus = $"Live counters for {target.Name}. Measurements update while the game renders.";
+        });
+
+        try
+        {
+            await _liveFpsMonitor.RunAsync(presentMonPath, target, progress, cancellation.Token);
+            if (_liveCancellation == cancellation)
+            {
+                LiveStatus = "PresentMon stopped. The game may have closed; refresh and select it again.";
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Turning the feature off or changing games stops only this monitoring helper.
+        }
+        catch (Exception exception)
+        {
+            if (_liveCancellation == cancellation)
+            {
+                LiveStatus = $"Live FPS unavailable: {exception.Message}";
+            }
+
+            await _logger.LogAsync("ERROR", "live_fps_failed", exception.GetType().Name);
+        }
+        finally
+        {
+            if (_liveCancellation == cancellation)
+            {
+                _liveTelemetryTimer.Stop();
+            }
+        }
+    }
+
+    private async Task SampleLiveTelemetryAsync()
+    {
+        if (_liveTelemetryBusy || !LiveMetricsEnabled || IsCapturing || SelectedCaptureTarget is null)
+        {
+            return;
+        }
+
+        _liveTelemetryBusy = true;
+        int processId = SelectedCaptureTarget.Id;
+        try
+        {
+            using Process target = Process.GetProcessById(processId);
+            LiveGameRamDisplay = ByteSizeFormatter.Format(target.WorkingSet64);
+            long? gpuBytes = await Task.Run(() => _gpuMemoryProbe.ReadProcessDedicatedBytes(processId));
+            if (LiveMetricsEnabled && !IsCapturing && SelectedCaptureTarget?.Id == processId)
+            {
+                LiveGameVramDisplay = gpuBytes is { } bytes
+                    ? ByteSizeFormatter.Format(bytes)
+                    : "Unavailable";
+                if (_lastLiveFrameAt != DateTimeOffset.MinValue
+                    && DateTimeOffset.UtcNow - _lastLiveFrameAt > TimeSpan.FromSeconds(3))
+                {
+                    LiveFpsDisplay = "—";
+                    LiveFps = null;
+                    LiveStatus = "Waiting for visible game frames…";
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // Optional hardware counters must never take down the UI when a driver
+            // or performance-counter provider fails unexpectedly.
+            if (SelectedCaptureTarget?.Id == processId)
+            {
+                LiveGameRamDisplay = "Unavailable";
+                LiveGameVramDisplay = "Unavailable";
+            }
+        }
+        finally
+        {
+            _liveTelemetryBusy = false;
+        }
+    }
+
+    private void UpdateCommandStates()
+    {
+        _refreshCommand.NotifyCanExecuteChanged();
+        _applyCommand.NotifyCanExecuteChanged();
+        _restoreCommand.NotifyCanExecuteChanged();
+        _captureBeforeCommand.NotifyCanExecuteChanged();
+        _captureAfterCommand.NotifyCanExecuteChanged();
+        (CancelCaptureCommand as DelegateCommand)?.RaiseCanExecuteChanged();
+        (NewComparisonCommand as DelegateCommand)?.RaiseCanExecuteChanged();
+    }
+
+    private bool SetField<T>(ref T field, T value, [CallerMemberName] string? propertyName = null)
+    {
+        if (EqualityComparer<T>.Default.Equals(field, value))
+        {
+            return false;
+        }
+
+        field = value;
+        OnPropertyChanged(propertyName);
+        return true;
+    }
+
+    private void OnPropertyChanged([CallerMemberName] string? propertyName = null) =>
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+}
