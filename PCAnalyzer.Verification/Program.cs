@@ -44,6 +44,12 @@ if (args.Length == 3
     return 0;
 }
 
+if (args.Length == 1 && args[0] == "--restore-point")
+{
+    Console.WriteLine(RestorePointService.Create("PC Analyzer verification").Message);
+    return 0;
+}
+
 if (args.Length == 1 && args[0] == "--thermal-smoke")
 {
     ThermalAssessment thermal = await new ThermalMonitor().MonitorAsync(Task.Delay(TimeSpan.FromSeconds(8)), CancellationToken.None);
