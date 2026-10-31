@@ -9,6 +9,7 @@
     <AssemblyName>PCAnalyzer</AssemblyName>
     <RootNamespace>PCAnalyzer</RootNamespace>
     <ApplicationIcon>Assets\AppIcon.ico</ApplicationIcon>
+    <Version>1.1.0</Version>
   </PropertyGroup>
 
   <ItemGroup>

@@ -29,6 +29,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private readonly AsyncCommand _startBoostCommand;
     private readonly AsyncCommand _endBoostCommand;
     private readonly AsyncCommand _boostBenchmarkCommand;
+    private readonly UpdateService _updateService = new();
+    private readonly AsyncCommand _checkUpdatesCommand;
+    private readonly AsyncCommand _installUpdateCommand;
+    private AvailableUpdate? _availableUpdate;
+    private string _updateStatus = string.Empty;
+    private bool _isUpdating;
     private readonly UserSettings _settings;
     private readonly DispatcherTimer _refreshTimer;
     private readonly DispatcherTimer _captureProgressTimer;
@@ -191,6 +197,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _startBoostCommand = new AsyncCommand(StartBoostAsync, CanStartBoost);
         _endBoostCommand = new AsyncCommand(() => EndBoostAsync("Boost ended."), () => IsBoostActive && !_isBoostBusy);
         _boostBenchmarkCommand = new AsyncCommand(BoostBenchmarkAsync, () => CanStartBoost() && CanCapture());
+        _checkUpdatesCommand = new AsyncCommand(() => CheckForUpdatesAsync(userRequested: true), () => !_isUpdating);
+        _installUpdateCommand = new AsyncCommand(InstallUpdateAsync, () => _availableUpdate is not null && !_isUpdating && !IsCapturing);
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -214,6 +222,20 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public ICommand RefreshHealthCommand => _refreshHealthCommand;
 
     public ICommand UndoAllTweaksCommand => _undoAllTweaksCommand;
+
+    public ICommand CheckUpdatesCommand => _checkUpdatesCommand;
+
+    public ICommand InstallUpdateCommand => _installUpdateCommand;
+
+    public string VersionDisplay => $"Version {UpdateService.CurrentVersion}";
+
+    public bool IsUpdateAvailable => _availableUpdate is not null;
+
+    public string UpdateStatus
+    {
+        get => _updateStatus;
+        private set => SetField(ref _updateStatus, value);
+    }
 
     public ICommand StartBoostCommand => _startBoostCommand;
 
@@ -716,6 +738,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _isStarted = true;
         _ = RefreshHealthAsync();
         _ = RefreshTweakStatesAsync();
+        UpdateService.CleanUpPreviousVersion();
+        _ = CheckForUpdatesAsync(userRequested: false);
         await RequestScanAsync();
         await RecoverBoostSessionAsync();
         _refreshTimer.Start();
@@ -1171,6 +1195,80 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         else
         {
             TweakStatus = "Administrator restart was canceled. Tweaks that need it stay unavailable.";
+        }
+    }
+
+    private async Task CheckForUpdatesAsync(bool userRequested)
+    {
+        _isUpdating = true;
+        UpdateCommandStates();
+        if (userRequested)
+        {
+            UpdateStatus = "Checking for updates…";
+        }
+
+        try
+        {
+            _availableUpdate = await _updateService.CheckAsync(_lifetimeCancellation.Token);
+            UpdateStatus = _availableUpdate is { } update
+                ? $"Version {update.Version} is available."
+                : userRequested ? "You have the latest version." : string.Empty;
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception exception) when (exception is System.Net.Http.HttpRequestException or System.Text.Json.JsonException
+            or KeyNotFoundException or InvalidOperationException)
+        {
+            if (userRequested)
+            {
+                UpdateStatus = "Could not reach the update server. Check your internet connection.";
+            }
+
+            await _logger.LogAsync("ERROR", "update_check_failed", exception.GetType().Name);
+        }
+        finally
+        {
+            _isUpdating = false;
+            OnPropertyChanged(nameof(IsUpdateAvailable));
+            UpdateCommandStates();
+        }
+    }
+
+    private async Task InstallUpdateAsync()
+    {
+        if (_availableUpdate is not { } update)
+        {
+            return;
+        }
+
+        _isUpdating = true;
+        UpdateCommandStates();
+        try
+        {
+            // Nothing Game Boost paused may stay paused while the app restarts.
+            await EndBoostForExitAsync();
+            UpdateStatus = $"Downloading version {update.Version}…";
+            var progress = new Progress<int>(percent => UpdateStatus = $"Downloading version {update.Version}… {percent}%");
+            string path = await _updateService.InstallAsync(update, progress, _lifetimeCancellation.Token);
+            await _logger.LogAsync("INFO", "update_installed", $"Version={update.Version}");
+            UpdateService.StartNewVersion(path);
+            System.Windows.Application.Current.Shutdown();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception exception) when (exception is System.Net.Http.HttpRequestException or IOException
+            or UnauthorizedAccessException or InvalidDataException or InvalidOperationException
+            or System.ComponentModel.Win32Exception)
+        {
+            UpdateStatus = $"Update failed, your current version is unchanged: {exception.Message}";
+            await _logger.LogAsync("ERROR", "update_failed", exception.GetType().Name);
+        }
+        finally
+        {
+            _isUpdating = false;
+            UpdateCommandStates();
         }
     }
 
@@ -1860,6 +1958,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _startBoostCommand?.NotifyCanExecuteChanged();
         _endBoostCommand?.NotifyCanExecuteChanged();
         _boostBenchmarkCommand?.NotifyCanExecuteChanged();
+        _checkUpdatesCommand?.NotifyCanExecuteChanged();
+        _installUpdateCommand?.NotifyCanExecuteChanged();
         foreach (TweakCardViewModel card in TweakCards ?? [])
         {
             card.RefreshCommands();
