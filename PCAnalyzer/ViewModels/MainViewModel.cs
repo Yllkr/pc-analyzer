@@ -1546,7 +1546,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             return;
         }
 
-        BottleneckSource = "This capture has no CPU/GPU timing data. Capture a new run to see the bottleneck.";
+        BottleneckSource = "Not enough data: this capture has no GPU busy timing, so no verdict is shown. Capture again with a current PresentMon.";
         if (!_reanalyzedMetrics.ContainsKey(run.CsvPath) && File.Exists(run.CsvPath))
         {
             _ = ReanalyzeCaptureAsync(run);

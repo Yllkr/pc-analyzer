@@ -5,53 +5,68 @@ public enum BottleneckKind
     CpuLimited,
     GpuLimited,
     BothLimited,
-    FrameRateCapped
+    FrameRateCapped,
+    Inconclusive
 }
 
 /// <summary>
-/// Explains which part of the PC limits a capture, from PresentMon's per-frame CPU and GPU
-/// busy times. A part that is busy for nearly the whole frame is the limit; the other one
-/// waits. When neither is close, something outside both (V-Sync, an FPS cap) sets the pace.
+/// Explains which part of the PC limits a capture by comparing PresentMon's per-frame GPU
+/// busy time (and CPU busy time when the capture has it) with the frame time. A GPU busy for
+/// nearly the whole frame sets the pace; a GPU that clearly waits means the CPU side does.
+/// Missing columns give no verdict rather than a guess.
 /// </summary>
 public sealed record BottleneckAnalysis(
     BottleneckKind Kind,
-    double CpuBusyShare,
+    double? CpuBusyShare,
     double GpuBusyShare,
-    double CpuOnlyFps,
+    double? CpuOnlyFps,
     double GpuOnlyFps,
     double AverageFps)
 {
-    /// <summary>Busy for at least this share of the frame means that part sets the frame rate.</summary>
-    public const double LimitShare = 0.85;
+    /// <summary>GPU busy for at least this share of the frame time means GPU-bound.</summary>
+    public const double GpuLimitShare = 0.90;
+
+    /// <summary>CPU busy for at least this share of the frame time means CPU-bound.</summary>
+    public const double CpuLimitShare = 0.85;
+
+    /// <summary>Without CPU timing, a GPU busy less than this share is clearly waiting on the CPU side.</summary>
+    public const double ClearlyLowerShare = 0.75;
 
     public static BottleneckAnalysis? From(FrameMetrics metrics)
     {
         double frameMs = metrics.AverageCpuFrameTimeMs ?? metrics.AverageFrametimeMs;
-        if (metrics.AverageCpuBusyMs is not { } cpuBusy
-            || metrics.AverageGpuBusyMs is not { } gpuBusy
-            || cpuBusy <= 0
-            || gpuBusy <= 0
-            || frameMs <= 0)
+        if (metrics.AverageGpuBusyMs is not { } gpuBusy || gpuBusy <= 0 || frameMs <= 0)
         {
             return null;
         }
 
-        double cpuShare = Math.Min(1, cpuBusy / frameMs);
         double gpuShare = Math.Min(1, gpuBusy / frameMs);
-        BottleneckKind kind = (cpuShare >= LimitShare, gpuShare >= LimitShare) switch
+        double? cpuBusy = metrics.AverageCpuBusyMs is > 0 ? metrics.AverageCpuBusyMs : null;
+        double? cpuShare = cpuBusy is { } cpu ? Math.Min(1, cpu / frameMs) : null;
+        bool gpuLimited = gpuShare >= GpuLimitShare;
+
+        BottleneckKind kind = cpuShare switch
         {
-            (true, true) => BottleneckKind.BothLimited,
-            (false, true) => BottleneckKind.GpuLimited,
-            (true, false) => BottleneckKind.CpuLimited,
-            _ => BottleneckKind.FrameRateCapped
+            { } share => (share >= CpuLimitShare, gpuLimited) switch
+            {
+                (true, true) => BottleneckKind.BothLimited,
+                (false, true) => BottleneckKind.GpuLimited,
+                (true, false) => BottleneckKind.CpuLimited,
+                _ => BottleneckKind.FrameRateCapped
+            },
+            null when gpuLimited => BottleneckKind.GpuLimited,
+            null when gpuShare < ClearlyLowerShare => BottleneckKind.CpuLimited,
+            _ => BottleneckKind.Inconclusive
         };
 
         return new BottleneckAnalysis(kind, cpuShare, gpuShare, 1000 / cpuBusy, 1000 / gpuBusy, metrics.AverageFps);
     }
 
-    public string CpuBusyDisplay => $"{CpuBusyShare:P0}";
+    public bool HasCpuData => CpuBusyShare is not null;
+
+    public string CpuBusyDisplay => CpuBusyShare is { } share ? $"{share:P0}" : "n/a";
     public string GpuBusyDisplay => $"{GpuBusyShare:P0}";
-    public double CpuBusyPercent => CpuBusyShare * 100;
+    public double CpuBusyPercent => (CpuBusyShare ?? 0) * 100;
     public double GpuBusyPercent => GpuBusyShare * 100;
 
     public string Title => Kind switch
@@ -59,23 +74,30 @@ public sealed record BottleneckAnalysis(
         BottleneckKind.CpuLimited => "CPU-limited",
         BottleneckKind.GpuLimited => "GPU-limited",
         BottleneckKind.BothLimited => "CPU and GPU both near their limit",
-        _ => "Frame rate is capped"
+        BottleneckKind.FrameRateCapped => "Frame rate is capped",
+        _ => "Not enough data for a clear verdict"
     };
 
     public string Summary => Kind switch
     {
+        BottleneckKind.CpuLimited when !HasCpuData =>
+            $"The GPU is busy only {GpuBusyShare:P0} of each frame, so it waits on the CPU side. " +
+            "This capture has no CPU busy column, so a frame cap (V-Sync or an FPS limit) could also explain it.",
         BottleneckKind.CpuLimited =>
             $"The CPU is busy {CpuBusyShare:P0} of every frame while the GPU waits {1 - GpuBusyShare:P0} of it. " +
             $"The GPU alone could render about {GpuOnlyFps:F0} FPS, but the CPU holds you near {CpuOnlyFps:F0}.",
         BottleneckKind.GpuLimited =>
-            $"The GPU is busy {GpuBusyShare:P0} of every frame, so it sets your frame rate. " +
-            $"The CPU could prepare about {CpuOnlyFps:F0} FPS, but the GPU finishes about {GpuOnlyFps:F0}.",
+            $"The GPU is busy {GpuBusyShare:P0} of every frame, so it sets your frame rate" +
+            (CpuOnlyFps is { } cpuFps ? $". The CPU could prepare about {cpuFps:F0} FPS, but the GPU finishes about {GpuOnlyFps:F0}." : "."),
         BottleneckKind.BothLimited =>
             $"The CPU ({CpuBusyShare:P0}) and GPU ({GpuBusyShare:P0}) are both busy almost the whole frame. " +
             "Lowering only one side's load will gain little.",
-        _ =>
+        BottleneckKind.FrameRateCapped =>
             $"Neither the CPU ({CpuBusyShare:P0}) nor the GPU ({GpuBusyShare:P0}) is busy for the whole frame, " +
-            $"so something else limits you to {AverageFps:F0} FPS: usually V-Sync, an in-game FPS cap, or your monitor's refresh rate."
+            $"so something else limits you to {AverageFps:F0} FPS: usually V-Sync, an in-game FPS cap, or your monitor's refresh rate.",
+        _ =>
+            $"The GPU is busy {GpuBusyShare:P0} of each frame: not clearly the limit, not clearly waiting. " +
+            "The capture has no CPU busy column, so PC Analyzer will not guess. A newer PresentMon reports it."
     };
 
     public IReadOnlyList<string> Tips => Kind switch
@@ -86,7 +108,8 @@ public sealed record BottleneckAnalysis(
             "Frame generation (DLSS 3 / FSR 3) helps most here because it adds frames without extra CPU work.",
             "Upscaling (DLSS / FSR / XeSS) and lower resolution or textures will barely raise FPS.",
             "You can raise resolution, textures, or anti-aliasing almost for free.",
-            "Close heavy background apps; they compete with the game for CPU time."
+            "Close background apps or use Game Boost; they compete with the game for CPU time.",
+            "Check RAM speed in the Tweaks tab health check: RAM below its rated speed (XMP/EXPO off) costs CPU-bound FPS."
         ],
         BottleneckKind.GpuLimited =>
         [
@@ -100,6 +123,11 @@ public sealed record BottleneckAnalysis(
             "Ray tracing loads both CPU and GPU — lowering it is the most effective single change.",
             "Combine upscaling (for the GPU) with frame generation (for the CPU side).",
             "Expect modest gains from any single setting; change one at a time and recapture."
+        ],
+        BottleneckKind.Inconclusive =>
+        [
+            "Capture again with a current PresentMon build that records CPUBusy.",
+            "Meanwhile, test one change: lower the resolution. If FPS rises, the GPU was the limit; if not, it was the CPU."
         ],
         _ =>
         [

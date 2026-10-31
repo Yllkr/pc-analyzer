@@ -1651,7 +1651,7 @@
                                                        HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,10,0,0" />
                                         </Grid>
                                         <TextBlock Style="{StaticResource HintTextStyle}" Margin="0,12,0,0">
-                                            <Run Text="Share of each frame spent working. CPU alone &#x2248; " /><Run Text="{Binding Bottleneck.CpuOnlyFps, StringFormat={}{0:F0}, Mode=OneWay}" FontWeight="SemiBold" /><Run Text=" FPS &#xB7; GPU alone &#x2248; " /><Run Text="{Binding Bottleneck.GpuOnlyFps, StringFormat={}{0:F0}, Mode=OneWay}" FontWeight="SemiBold" /><Run Text=" FPS" />
+                                            <Run Text="Share of each frame spent working. CPU alone &#x2248; " /><Run Text="{Binding Bottleneck.CpuOnlyFps, StringFormat={}{0:F0}, Mode=OneWay, TargetNullValue=n/a}" FontWeight="SemiBold" /><Run Text=" FPS &#xB7; GPU alone &#x2248; " /><Run Text="{Binding Bottleneck.GpuOnlyFps, StringFormat={}{0:F0}, Mode=OneWay}" FontWeight="SemiBold" /><Run Text=" FPS" />
                                         </TextBlock>
                                     </StackPanel>
                                     <StackPanel Grid.Column="2">

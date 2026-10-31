@@ -492,8 +492,8 @@ static Task VerifyBottleneckAnalysisAsync()
         "A capture limited by both parts was not identified.");
     Assert(BottleneckAnalysis.From(Metrics(16.7, 6, 7))?.Kind == BottleneckKind.FrameRateCapped,
         "A V-Sync capped capture was blamed on the CPU or GPU.");
-    Assert(BottleneckAnalysis.From(Metrics(10, null, 5)) is null,
-        "A capture without CPU timing produced a bottleneck verdict.");
+    Assert(BottleneckAnalysis.From(Metrics(10, null, null)) is null,
+        "A capture without GPU timing produced a bottleneck verdict.");
     Assert(cpu.Tips.Count > 0 && cpu.Summary.Contains("CPU"), "The CPU verdict has no explanation.");
     return Task.CompletedTask;
 }
