@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using System.Windows.Input;
 using System.Windows.Threading;
 using PCAnalyzer.Benchmarking;
+using PCAnalyzer.Boost;
 using PCAnalyzer.Health;
 using PCAnalyzer.Models;
 using PCAnalyzer.Optimization;
@@ -24,6 +25,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private readonly OptimizationActionLibrary _actionLibrary;
     private readonly IDialogService _dialogs = new MessageBoxDialogService();
     private readonly AsyncCommand _undoAllTweaksCommand;
+    private readonly GameBoostService _boostService = new(new WindowsBoostSystem());
+    private readonly AsyncCommand _startBoostCommand;
+    private readonly AsyncCommand _endBoostCommand;
+    private readonly AsyncCommand _boostBenchmarkCommand;
     private readonly UserSettings _settings;
     private readonly DispatcherTimer _refreshTimer;
     private readonly DispatcherTimer _captureProgressTimer;
@@ -59,6 +64,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private string _healthStatus = "Checking your PC…";
     private string _tweakStatus = "Each tweak saves the exact previous value, so Undo puts it back.";
     private bool _isTweaking;
+    private IReadOnlyList<BoostCandidateViewModel> _boostCandidates = [];
+    private IReadOnlyList<string> _boostLog = [];
+    private string _boostStatus = "Pick your game, tick what may be paused, then start the boost.";
+    private string _boostBenchmarkSummary = string.Empty;
+    private bool _isBoostBusy;
+    private int? _autoBoostSuppressedProcessId;
     private IReadOnlyList<ProcessInfo> _captureTargets = [];
     private IReadOnlyList<ProcessInfo> _eligibleCaptureTargets = [];
     private ProcessInfo? _selectedCaptureTarget;
@@ -177,6 +188,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _refreshHealthCommand = new AsyncCommand(RefreshHealthAsync);
         _undoAllTweaksCommand = new AsyncCommand(UndoAllTweaksAsync, () => !IsBusy && HasSavedTweaks);
         RestartAsAdministratorCommand = new DelegateCommand(RestartAsAdministrator);
+        _startBoostCommand = new AsyncCommand(StartBoostAsync, CanStartBoost);
+        _endBoostCommand = new AsyncCommand(() => EndBoostAsync("Boost ended."), () => IsBoostActive && !_isBoostBusy);
+        _boostBenchmarkCommand = new AsyncCommand(BoostBenchmarkAsync, () => CanStartBoost() && CanCapture());
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -201,6 +215,71 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public ICommand UndoAllTweaksCommand => _undoAllTweaksCommand;
 
+    public ICommand StartBoostCommand => _startBoostCommand;
+
+    public ICommand EndBoostCommand => _endBoostCommand;
+
+    public ICommand BoostBenchmarkCommand => _boostBenchmarkCommand;
+
+    public IReadOnlyList<BoostCandidateViewModel> BoostCandidates
+    {
+        get => _boostCandidates;
+        private set => SetField(ref _boostCandidates, value);
+    }
+
+    public IReadOnlyList<string> BoostLog
+    {
+        get => _boostLog;
+        private set => SetField(ref _boostLog, value);
+    }
+
+    public string BoostStatus
+    {
+        get => _boostStatus;
+        private set => SetField(ref _boostStatus, value);
+    }
+
+    public string BoostBenchmarkSummary
+    {
+        get => _boostBenchmarkSummary;
+        private set => SetField(ref _boostBenchmarkSummary, value);
+    }
+
+    public bool IsBoostActive => _settings.ActiveBoostSession is not null;
+
+    public bool CanEditBoostChecklist => !IsBoostActive && !_isBoostBusy;
+
+    public string BoostTargetDisplay => IsBoostActive
+        ? $"Boosting {_settings.ActiveBoostSession!.GameName} (PID {_settings.ActiveBoostSession.GameProcessId})"
+        : SelectedCaptureTarget is { } game
+            ? $"Game: {game.Name} (PID {game.Id})"
+            : "No game selected. Pick it in Live Monitor or Game Benchmark.";
+
+    /// <summary>Starts a boost automatically whenever the selected game is found running.</summary>
+    public bool AutoBoostEnabled
+    {
+        get => _settings.AutoBoostGame is not null;
+        set
+        {
+            string? game = value ? SelectedCaptureTarget?.Name ?? _settings.AutoBoostGame : null;
+            if (value && game is null)
+            {
+                BoostStatus = "Select the game first, then turn on automatic boost.";
+                OnPropertyChanged();
+                return;
+            }
+
+            _settings.AutoBoostGame = game;
+            SaveBoostSelections();
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(AutoBoostDisplay));
+        }
+    }
+
+    public string AutoBoostDisplay => _settings.AutoBoostGame is { } game
+        ? $"Boost automatically whenever {game} starts"
+        : "Boost automatically whenever the selected game starts";
+
     public ICommand RestartAsAdministratorCommand { get; }
 
     public IReadOnlyList<TweakCardViewModel> TweakCards { get; }
@@ -221,7 +300,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     private bool HasSavedTweaks => _settings.AppliedOptimizationStates.Any(IsTweakState);
 
-    private bool IsBusy => IsScanning || IsApplying || IsRestoring || IsCapturing || _isTweaking;
+    private bool IsBusy => IsScanning || IsApplying || IsRestoring || IsCapturing || _isTweaking || _isBoostBusy;
 
     public IReadOnlyList<HealthCheckItem> HealthChecks
     {
@@ -638,6 +717,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _ = RefreshHealthAsync();
         _ = RefreshTweakStatesAsync();
         await RequestScanAsync();
+        await RecoverBoostSessionAsync();
         _refreshTimer.Start();
         RefreshLiveMonitoring();
     }
@@ -736,6 +816,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             SystemSnapshot = result.SystemSnapshot;
             _allProcesses = result.AllProcesses;
             UpdateCaptureTargets();
+            UpdateBoostAfterScan();
             TopCpuProcesses = result.TopCpuProcesses;
             TopMemoryProcesses = result.TopMemoryProcesses;
             PotentialGamingImpactCount = result.PotentialGamingImpactCount;
@@ -1077,9 +1158,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     private void RestartAsAdministrator()
     {
-        if (IsBusy)
+        if (IsBusy || IsBoostActive)
         {
-            TweakStatus = "Wait for the current operation to finish, then restart as administrator.";
+            TweakStatus = "End Game Boost and wait for the current operation to finish, then restart as administrator.";
             return;
         }
 
@@ -1091,6 +1172,258 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             TweakStatus = "Administrator restart was canceled. Tweaks that need it stay unavailable.";
         }
+    }
+
+    private bool CanStartBoost() =>
+        !IsBoostActive && !_isBoostBusy && SelectedCaptureTarget is not null
+        && !IsScanning && !IsApplying && !IsRestoring && !IsCapturing && !_isTweaking;
+
+    private void UpdateBoostAfterScan()
+    {
+        if (_settings.ActiveBoostSession is { } session)
+        {
+            bool gameRunning = _allProcesses.Any(process =>
+                process.Id == session.GameProcessId
+                && string.Equals(process.Name, session.GameName, StringComparison.OrdinalIgnoreCase));
+            if (!gameRunning && !_isBoostBusy)
+            {
+                _ = EndBoostAsync($"{session.GameName} closed, so the boost ended automatically.");
+            }
+
+            return;
+        }
+
+        RefreshBoostCandidates();
+        if (_settings.AutoBoostGame is { } autoGame && !_isBoostBusy && !IsCapturing)
+        {
+            ProcessInfo? game = _allProcesses
+                .Where(process => string.Equals(process.Name, autoGame, StringComparison.OrdinalIgnoreCase)
+                    && process.Id != _autoBoostSuppressedProcessId)
+                .MaxBy(process => process.WorkingSetBytes);
+            if (game is not null)
+            {
+                _autoBoostSuppressedProcessId = game.Id;
+                _ = StartBoostAsync(game, automatic: true);
+            }
+        }
+    }
+
+    private void RefreshBoostCandidates()
+    {
+        string? gameName = SelectedCaptureTarget?.Name;
+        bool elevated = IsElevated;
+        IEnumerable<BoostCandidate> found = GameBoostPolicy
+            .FindAppCandidates(_allProcesses.Select(process => (process.Id, process.Name)), gameName)
+            .Concat(GameBoostPolicy.FindServiceCandidates(WindowsServiceControl.IsRunning));
+
+        var existing = BoostCandidates.ToDictionary(item => item.Candidate.Key, StringComparer.OrdinalIgnoreCase);
+        bool remembered = _settings.BoostSelections.Count > 0;
+        var updated = new List<BoostCandidateViewModel>();
+        foreach (BoostCandidate candidate in found)
+        {
+            if (existing.TryGetValue(candidate.Key, out BoostCandidateViewModel? item))
+            {
+                item.Update(candidate);
+                updated.Add(item);
+                continue;
+            }
+
+            bool selected = remembered
+                ? _settings.BoostSelections.Contains(candidate.Key, StringComparer.OrdinalIgnoreCase)
+                : candidate.SelectedByDefault;
+            updated.Add(new BoostCandidateViewModel(candidate, selected, !candidate.RequiresAdministrator || elevated));
+        }
+
+        if (updated.Count != BoostCandidates.Count || updated.Where((item, index) => item != BoostCandidates[index]).Any())
+        {
+            BoostCandidates = updated;
+        }
+
+        OnPropertyChanged(nameof(BoostTargetDisplay));
+    }
+
+    private void SaveBoostSelections()
+    {
+        if (BoostCandidates.Count > 0)
+        {
+            _settings.BoostSelections = BoostCandidates.Where(item => item.IsSelected).Select(item => item.Candidate.Key).ToList();
+        }
+
+        TrySaveSettings();
+    }
+
+    private Task StartBoostAsync() =>
+        SelectedCaptureTarget is { } game ? StartBoostAsync(game, automatic: false) : Task.CompletedTask;
+
+    private async Task StartBoostAsync(ProcessInfo game, bool automatic)
+    {
+        if (IsBoostActive || _isBoostBusy)
+        {
+            return;
+        }
+
+        if (automatic)
+        {
+            // An automatic boost uses the remembered checklist, not whatever is ticked on screen.
+            RefreshBoostCandidates();
+        }
+
+        BoostCandidate[] selected = BoostCandidates.Where(item => item.IsSelected).Select(item => item.Candidate).ToArray();
+        SaveBoostSelections();
+        SetBoostBusy(true);
+        BoostStatus = $"Boosting {game.Name}…";
+        try
+        {
+            await _logger.LogAsync("INFO", "boost_started", $"Game={game.Name};Items={selected.Length};Auto={automatic}");
+            (BoostSession session, BoostOutcome outcome) = await _boostService.StartAsync(
+                game.Id,
+                game.Name,
+                selected,
+                PersistBoostSession,
+                _lifetimeCancellation.Token);
+            PersistBoostSession(session);
+            BoostLog = outcome.Log;
+            BoostStatus = outcome.Failures == 0
+                ? $"Game Boost is on for {game.Name}. Everything is restored when the game closes or you end the boost."
+                : $"Game Boost is on for {game.Name}, but {outcome.Failures} item(s) could not be changed (see below).";
+            await _logger.LogAsync(outcome.Failures == 0 ? "INFO" : "ERROR", "boost_active",
+                $"Paused={session.SuspendedProcesses.Count};Services={string.Join(',', session.StoppedServices)};Failures={outcome.Failures}");
+        }
+        catch (Exception exception)
+        {
+            BoostStatus = $"Game Boost could not start: {exception.Message}. Anything already paused is being restored.";
+            await _logger.LogAsync("ERROR", "boost_start_failed", exception.GetType().Name);
+            SetBoostBusy(false);
+            await EndBoostAsync("Game Boost was rolled back after an error.");
+            return;
+        }
+        finally
+        {
+            SetBoostBusy(false);
+        }
+    }
+
+    private async Task EndBoostAsync(string reason)
+    {
+        if (_settings.ActiveBoostSession is not { } session || _isBoostBusy)
+        {
+            return;
+        }
+
+        SetBoostBusy(true);
+        BoostStatus = "Restoring everything Game Boost changed…";
+        try
+        {
+            BoostOutcome outcome = await _boostService.EndAsync(session);
+            _autoBoostSuppressedProcessId = session.GameProcessId;
+            PersistBoostSession(null);
+            BoostLog = outcome.Log;
+            BoostStatus = outcome.Failures == 0
+                ? $"{reason} Everything was restored."
+                : $"{reason} {outcome.Failures} item(s) could not be restored automatically (see below).";
+            await _logger.LogAsync(outcome.Failures == 0 ? "INFO" : "ERROR", "boost_ended", $"Reason={reason};Failures={outcome.Failures}");
+        }
+        catch (Exception exception)
+        {
+            BoostStatus = $"Restoring failed: {exception.Message}. The session was kept; press End boost to try again.";
+            await _logger.LogAsync("ERROR", "boost_end_failed", exception.GetType().Name);
+        }
+        finally
+        {
+            SetBoostBusy(false);
+            RefreshBoostCandidates();
+        }
+    }
+
+    /// <summary>Called when the window closes so a boost never outlives PC Analyzer.</summary>
+    public Task EndBoostForExitAsync() =>
+        IsBoostActive ? EndBoostAsync("PC Analyzer closed.") : Task.CompletedTask;
+
+    private async Task RecoverBoostSessionAsync()
+    {
+        if (_settings.ActiveBoostSession is not { } session)
+        {
+            return;
+        }
+
+        bool gameRunning = _allProcesses.Any(process =>
+            process.Id == session.GameProcessId
+            && string.Equals(process.Name, session.GameName, StringComparison.OrdinalIgnoreCase));
+        if (gameRunning)
+        {
+            BoostStatus = $"Game Boost from the last session is still active for {session.GameName}. It ends when the game closes.";
+            OnBoostStateChanged();
+            return;
+        }
+
+        await EndBoostAsync("A Game Boost from a previous session was still active.");
+    }
+
+    private void PersistBoostSession(BoostSession? session)
+    {
+        _settings.ActiveBoostSession = session;
+        if (!TrySaveSettings())
+        {
+            BoostStatus = "Warning: the boost record could not be saved. Keep PC Analyzer open until you end the boost.";
+        }
+
+        OnBoostStateChanged();
+    }
+
+    private void SetBoostBusy(bool value)
+    {
+        _isBoostBusy = value;
+        OnBoostStateChanged();
+        UpdateCommandStates();
+    }
+
+    private void OnBoostStateChanged()
+    {
+        OnPropertyChanged(nameof(IsBoostActive));
+        OnPropertyChanged(nameof(CanEditBoostChecklist));
+        OnPropertyChanged(nameof(BoostTargetDisplay));
+        UpdateCommandStates();
+    }
+
+    /// <summary>Proves the boost's effect: a baseline capture, the boost, then a boosted capture.</summary>
+    private async Task BoostBenchmarkAsync()
+    {
+        if (SelectedCaptureTarget is not { } game)
+        {
+            return;
+        }
+
+        StartNewComparison();
+        BoostBenchmarkSummary = "Step 1 of 3: capturing 30 seconds without the boost. Stand still in one spot.";
+        if (!await CaptureAsync(BenchmarkStage.Before))
+        {
+            BoostBenchmarkSummary = $"Boost + Benchmark stopped: {CaptureStatus}";
+            return;
+        }
+
+        BoostBenchmarkSummary = "Step 2 of 3: starting Game Boost…";
+        await StartBoostAsync(game, automatic: false);
+        if (!IsBoostActive)
+        {
+            BoostBenchmarkSummary = "Boost + Benchmark stopped because the boost did not start.";
+            return;
+        }
+
+        // Give paused services and the new power plan a moment to settle.
+        await Task.Delay(TimeSpan.FromSeconds(5), _lifetimeCancellation.Token);
+        BoostBenchmarkSummary = "Step 3 of 3: capturing 30 seconds with the boost. Keep the same spot and view.";
+        if (!await CaptureAsync(BenchmarkStage.After))
+        {
+            BoostBenchmarkSummary = $"The boosted capture failed: {CaptureStatus}";
+            return;
+        }
+
+        BoostBenchmarkSummary = BenchmarkComparison is { } comparison
+            ? $"Average FPS {comparison.Before.AverageFps:F1} → {comparison.After.AverageFps:F1} ({comparison.AverageFpsChangeDisplay}) · " +
+              $"1% low {comparison.Before.OnePercentLowFps:F1} → {comparison.After.OnePercentLowFps:F1} ({comparison.OnePercentLowChangeDisplay}). " +
+              $"{comparison.VerdictTitle}: {comparison.VerdictDetail}"
+            : "Both captures finished but they cannot be compared (different frame measurement or duration).";
+        await _logger.LogAsync("INFO", "boost_benchmark", BoostBenchmarkSummary);
     }
 
     /// <summary>The game picked in Live Monitor / Benchmark wins over automatic detection.</summary>
@@ -1261,12 +1594,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
     }
 
-    private async Task CaptureAsync(BenchmarkStage stage)
+    private async Task<bool> CaptureAsync(BenchmarkStage stage)
     {
         ProcessInfo? target = SelectedCaptureTarget;
         if (target is null)
         {
-            return;
+            return false;
         }
 
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCancellation.Token);
@@ -1309,6 +1642,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             LoadSelectedComparison();
             CaptureStatus = $"{stage} capture saved: {run.Metrics.FrameCount:N0} frames, {run.Metrics.AverageFps:F1} average FPS.";
             await _logger.LogAsync("INFO", "benchmark_saved", $"Stage={stage};Frames={run.Metrics.FrameCount}");
+            return true;
         }
         catch (OperationCanceledException)
         {
@@ -1326,6 +1660,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             IsCapturing = false;
             RefreshLiveMonitoring();
         }
+
+        return false;
     }
 
     private void RefreshLiveMonitoring()
@@ -1518,6 +1854,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         (CancelCaptureCommand as DelegateCommand)?.RaiseCanExecuteChanged();
         (NewComparisonCommand as DelegateCommand)?.RaiseCanExecuteChanged();
         _undoAllTweaksCommand?.NotifyCanExecuteChanged();
+        _startBoostCommand?.NotifyCanExecuteChanged();
+        _endBoostCommand?.NotifyCanExecuteChanged();
+        _boostBenchmarkCommand?.NotifyCanExecuteChanged();
         foreach (TweakCardViewModel card in TweakCards ?? [])
         {
             card.RefreshCommands();

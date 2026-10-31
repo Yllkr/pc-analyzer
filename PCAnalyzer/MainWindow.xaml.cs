@@ -11,6 +11,7 @@ public partial class MainWindow : Window
 {
     private readonly MainViewModel _viewModel;
     private OverlayWindow? _overlay;
+    private bool _closingAfterBoost;
 
     public MainWindow()
     {
@@ -25,6 +26,17 @@ public partial class MainWindow : Window
         {
             SyncOverlay();
             await _viewModel.StartAsync();
+        };
+        Closing += async (_, e) =>
+        {
+            // A boost must never outlive the app: restore everything, then close for real.
+            if (_viewModel.IsBoostActive && !_closingAfterBoost)
+            {
+                e.Cancel = true;
+                _closingAfterBoost = true;
+                await _viewModel.EndBoostForExitAsync();
+                Close();
+            }
         };
         Closed += (_, _) =>
         {

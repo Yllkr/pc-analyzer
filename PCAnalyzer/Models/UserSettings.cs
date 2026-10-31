@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using PCAnalyzer.Boost;
 using PCAnalyzer.Optimization;
 
 namespace PCAnalyzer.Models;
@@ -19,6 +20,15 @@ public sealed class UserSettings
     public DateTimeOffset? ComparisonStartedAt { get; set; }
 
     public List<AppliedOptimizationState> AppliedOptimizationStates { get; set; } = [];
+
+    /// <summary>A Game Boost that has not been ended yet; restored on the next launch after a crash.</summary>
+    public BoostSession? ActiveBoostSession { get; set; }
+
+    /// <summary>Process name of the game that starts a boost automatically, or null.</summary>
+    public string? AutoBoostGame { get; set; }
+
+    /// <summary>Checklist keys the user ticked last time.</summary>
+    public List<string> BoostSelections { get; set; } = [];
 
     [JsonPropertyName("ActivePerformanceMode")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

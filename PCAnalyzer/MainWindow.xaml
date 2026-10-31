@@ -1127,6 +1127,107 @@
                 </ScrollViewer>
             </TabItem>
 
+            <TabItem Header="Game Boost" Tag="&#xE7FC;">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,12,0,0">
+                    <StackPanel>
+                        <Border Style="{StaticResource MetricCardStyle}" Margin="0,0,0,10">
+                            <StackPanel>
+                                <TextBlock Text="Game Boost session" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,4" />
+                                <TextBlock Text="Temporarily pauses the background apps and services you tick below, switches to the High performance plan, and raises the game to High priority. When the game closes or you end the boost, everything is put back exactly as it was."
+                                           Style="{StaticResource HintTextStyle}" FontSize="12.5" />
+                                <TextBlock Text="{Binding BoostTargetDisplay}" FontWeight="SemiBold" Margin="0,12,0,0" />
+                                <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                                    <Button Content="Start boost" Command="{Binding StartBoostCommand}" Style="{StaticResource ApplyButtonStyle}" />
+                                    <Button Content="Boost + Benchmark" Command="{Binding BoostBenchmarkCommand}" Margin="8,0,0,0"
+                                            ToolTip="Captures 30 s without the boost, starts it, then captures 30 s with it, so the gain is measured, not claimed." />
+                                    <Button Content="End boost" Command="{Binding EndBoostCommand}" Margin="8,0,0,0" />
+                                    <TextBlock Text="{Binding CaptureCountdownDisplay}" VerticalAlignment="Center"
+                                               Foreground="{StaticResource AccentBrush}" FontWeight="SemiBold" Margin="14,0,0,0" />
+                                </StackPanel>
+                                <CheckBox Content="{Binding AutoBoostDisplay}" IsChecked="{Binding AutoBoostEnabled, Mode=TwoWay}"
+                                          Style="{StaticResource ToggleSwitchStyle}" Margin="0,14,0,0" />
+                                <TextBlock Text="{Binding BoostStatus}" Foreground="{StaticResource AccentBrush}" TextWrapping="Wrap" Margin="0,12,0,0" />
+                                <TextBlock Text="{Binding BoostBenchmarkSummary}" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,8,0,0" />
+                                <ProgressBar Value="{Binding CaptureProgressPercent, Mode=OneWay}" Maximum="100"
+                                             Visibility="{Binding IsCapturing, Converter={StaticResource BoolToVisibilityConverter}}" />
+                            </StackPanel>
+                        </Border>
+
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="1.4*" />
+                                <ColumnDefinition Width="1*" />
+                            </Grid.ColumnDefinitions>
+                            <Border Style="{StaticResource MetricCardStyle}" Margin="0,0,5,0">
+                                <StackPanel>
+                                    <TextBlock Text="What may be paused" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,4" />
+                                    <TextBlock Text="Only running items from a curated list appear. Apps are suspended (not closed), so nothing is lost; services are stopped and restarted afterwards. Windows system processes, anti-cheat, audio, GPU drivers, and the game itself are never touched."
+                                               Style="{StaticResource HintTextStyle}" Margin="0,0,0,12" />
+                                    <TextBlock Text="Nothing from the list is running right now.">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock" BasedOn="{StaticResource HintTextStyle}">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding BoostCandidates.Count}" Value="0">
+                                                        <Setter Property="Visibility" Value="Visible" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                    <ItemsControl ItemsSource="{Binding BoostCandidates}" IsEnabled="{Binding CanEditBoostChecklist}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border Background="#0F1624" BorderBrush="#1E2A40" BorderThickness="1" CornerRadius="10" Padding="12,9" Margin="0,0,0,6">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}" IsEnabled="{Binding CanChange}"
+                                                                  VerticalAlignment="Top" Margin="0,2,10,0" />
+                                                        <StackPanel Grid.Column="1">
+                                                            <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" />
+                                                            <TextBlock Text="{Binding Reason}" Style="{StaticResource HintTextStyle}" Margin="0,2,0,0" />
+                                                        </StackPanel>
+                                                        <StackPanel Grid.Column="2" Margin="10,0,0,0">
+                                                            <TextBlock Text="{Binding KindDisplay}" Foreground="{StaticResource MutedTextBrush}" FontSize="11" HorizontalAlignment="Right" />
+                                                            <TextBlock Text="{Binding Requirement}" Foreground="{StaticResource WarningBrush}" FontSize="11" HorizontalAlignment="Right" />
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Column="1" Style="{StaticResource MetricCardStyle}" Margin="5,0,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="Session log" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,8" />
+                                    <ItemsControl ItemsSource="{Binding BoostLog}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Grid Margin="0,0,0,6">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="16" />
+                                                        <ColumnDefinition Width="*" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Text="&#x2022;" Foreground="{StaticResource AccentBrush}" FontWeight="Bold" />
+                                                    <TextBlock Grid.Column="1" Text="{Binding}" TextWrapping="Wrap" Foreground="#C7D2E0" />
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                    <TextBlock Text="Pausing services needs administrator rights; apps, the power plan, and game priority do not."
+                                               Style="{StaticResource HintTextStyle}" Margin="0,8,0,0" />
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
             <TabItem Header="Live Monitor" Tag="&#xEC4A;">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,12,0,0">
                     <StackPanel>
