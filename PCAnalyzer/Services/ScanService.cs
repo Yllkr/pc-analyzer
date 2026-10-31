@@ -4,26 +4,17 @@ namespace PCAnalyzer.Services;
 
 public sealed class ScanService(
     IProcessMonitorService processMonitorService,
-    ISystemMonitorService systemMonitorService,
-    IStartupAnalyzerService startupAnalyzerService) : IScanService
+    ISystemMonitorService systemMonitorService) : IScanService
 {
     private const int ProcessListLimit = 20;
 
-    public async Task<ScanResult> ScanAsync(
-        bool includeStartupApplications,
-        IReadOnlyList<StartupApp> currentStartupApplications,
-        CancellationToken cancellationToken)
+    public async Task<ScanResult> ScanAsync(CancellationToken cancellationToken)
     {
-        Task<ProcessCollectionSnapshot> processTask =
-            processMonitorService.SampleAsync(cancellationToken);
-        Task<IReadOnlyList<StartupApp>> startupTask = includeStartupApplications
-            ? startupAnalyzerService.AnalyzeAsync(cancellationToken)
-            : Task.FromResult(currentStartupApplications);
-
-        await Task.WhenAll(processTask, startupTask).ConfigureAwait(false);
+        ProcessCollectionSnapshot processSnapshot = await processMonitorService
+            .SampleAsync(cancellationToken)
+            .ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
 
-        ProcessCollectionSnapshot processSnapshot = await processTask.ConfigureAwait(false);
         IReadOnlyList<ProcessInfo> processes = processSnapshot.Processes;
         SystemSnapshot systemSnapshot = systemMonitorService.Sample(processSnapshot.ObservedProcessCount);
 
@@ -45,7 +36,6 @@ public sealed class ScanService(
             processes,
             topCpu,
             topMemory,
-            await startupTask.ConfigureAwait(false),
             potentialImpactCount);
     }
 }

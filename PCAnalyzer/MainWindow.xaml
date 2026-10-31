@@ -893,39 +893,6 @@
                 </Grid>
             </TabItem>
 
-            <TabItem Header="Startup Apps" Tag="&#xE7E8;">
-                <Border Style="{StaticResource MetricCardStyle}" Margin="0,12,0,0">
-                    <DockPanel>
-                        <Grid DockPanel.Dock="Top" Margin="0,0,0,14">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <StackPanel>
-                                <TextBlock Text="Startup Applications" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,4" />
-                                <TextBlock Text="Programs that start with Windows, read from the Run keys and Startup folders. Status matches Task Manager; change entries in Task Manager &gt; Startup apps."
-                                           Foreground="{StaticResource MutedTextBrush}" />
-                            </StackPanel>
-                            <TextBlock Grid.Column="1"
-                                       Text="{Binding StartupApplications.Count, StringFormat={}{0} entries}"
-                                       Foreground="{StaticResource MutedTextBrush}"
-                                       VerticalAlignment="Bottom" />
-                        </Grid>
-                        <DataGrid ItemsSource="{Binding StartupApplications}">
-                            <DataGrid.Columns>
-                                <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="1.1*" />
-                                <DataGridTextColumn Header="Publisher" Binding="{Binding Publisher}" Width="1.15*" />
-                                <DataGridTextColumn Header="Status" Binding="{Binding StatusDisplay}" Width="80" />
-                                <DataGridTextColumn Header="Startup method" Binding="{Binding StartupMethod}" Width="1.2*" />
-                                <DataGridTextColumn Header="Category" Binding="{Binding CategoryDisplay}" Width="1.25*" />
-                                <DataGridTextColumn Header="Gaming relevance" Binding="{Binding GamingRelevance}" Width="1.15*" />
-                                <DataGridTextColumn Header="Recommendation" Binding="{Binding Recommendation}" Width="1.7*" />
-                            </DataGrid.Columns>
-                        </DataGrid>
-                    </DockPanel>
-                </Border>
-            </TabItem>
-
             <TabItem Header="Optimization" Tag="&#xE90F;">
                 <Border Style="{StaticResource MetricCardStyle}" Margin="0,12,0,0">
                     <DockPanel>

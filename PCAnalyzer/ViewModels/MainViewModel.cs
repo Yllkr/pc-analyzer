@@ -47,7 +47,6 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private IReadOnlyList<ProcessInfo> _allProcesses = [];
     private IReadOnlyList<ProcessInfo> _topCpuProcesses = [];
     private IReadOnlyList<ProcessInfo> _topMemoryProcesses = [];
-    private IReadOnlyList<StartupApp> _startupApplications = [];
     private IReadOnlyList<OptimizationActionResult> _optimizationResults = [];
     private IReadOnlyList<ProcessInfo> _captureTargets = [];
     private IReadOnlyList<ProcessInfo> _eligibleCaptureTargets = [];
@@ -93,10 +92,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         var classificationService = new ProcessClassificationService();
         var processMonitorService = new ProcessMonitorService(classificationService);
         var systemMonitorService = new SystemMonitorService();
-        var startupAnalyzerService = new StartupAnalyzerService(classificationService);
         _settingsService = new SettingsService();
         _logger = new FileApplicationLogger();
-        _scanService = new ScanService(processMonitorService, systemMonitorService, startupAnalyzerService);
+        _scanService = new ScanService(processMonitorService, systemMonitorService);
         _gameDetectionService = new GameDetectionService();
 
         var actionLibrary = new OptimizationActionLibrary();
@@ -142,7 +140,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _liveTelemetryTimer.Tick += LiveTelemetryTimer_Tick;
 
         _refreshCommand = new AsyncCommand(
-            () => RequestScanAsync(includeStartupApplications: true),
+            RequestScanAsync,
             () => !IsApplying && !IsRestoring && !IsCapturing,
             allowConcurrentExecutions: true);
         _applyCommand = new AsyncCommand(
@@ -497,12 +495,6 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         private set => SetField(ref _topMemoryProcesses, value);
     }
 
-    public IReadOnlyList<StartupApp> StartupApplications
-    {
-        get => _startupApplications;
-        private set => SetField(ref _startupApplications, value);
-    }
-
     public IReadOnlyList<OptimizationActionResult> OptimizationResults
     {
         get => _optimizationResults;
@@ -587,7 +579,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
 
         _isStarted = true;
-        await RequestScanAsync(includeStartupApplications: true);
+        await RequestScanAsync();
         _refreshTimer.Start();
         RefreshLiveMonitoring();
     }
@@ -610,7 +602,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         if (!IsScanning && !IsApplying && !IsRestoring && !IsCapturing)
         {
-            await RequestScanAsync(includeStartupApplications: false);
+            await RequestScanAsync();
         }
     }
 
@@ -627,7 +619,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private async void LiveTelemetryTimer_Tick(object? sender, EventArgs e) =>
         await SampleLiveTelemetryAsync();
 
-    private async Task RequestScanAsync(bool includeStartupApplications)
+    private async Task RequestScanAsync()
     {
         CancellationTokenSource cancellation = CancellationTokenSource.CreateLinkedTokenSource(
             _lifetimeCancellation.Token);
@@ -644,7 +636,6 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             queuedScan = RunQueuedScanAsync(
                 previousScan,
                 requestId,
-                includeStartupApplications,
                 cancellation.Token);
             _scanQueue = queuedScan;
         }
@@ -655,7 +646,6 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private async Task RunQueuedScanAsync(
         Task previousScan,
         long requestId,
-        bool includeStartupApplications,
         CancellationToken cancellationToken)
     {
         try
@@ -676,11 +666,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 StatusMessage = "Scanning system state…";
             }
 
-            await _logger.LogAsync("INFO", "scan_started", $"StartupIncluded={includeStartupApplications}", cancellationToken);
-            ScanResult result = await _scanService.ScanAsync(
-                includeStartupApplications,
-                StartupApplications,
-                cancellationToken);
+            await _logger.LogAsync("INFO", "scan_started", string.Empty, cancellationToken);
+            ScanResult result = await _scanService.ScanAsync(cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
 
             if (requestId != _latestScanRequest)
@@ -693,7 +680,6 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             UpdateCaptureTargets();
             TopCpuProcesses = result.TopCpuProcesses;
             TopMemoryProcesses = result.TopMemoryProcesses;
-            StartupApplications = result.StartupApplications;
             PotentialGamingImpactCount = result.PotentialGamingImpactCount;
             LastUpdated = $"Updated {DateTime.Now:t}";
             StatusMessage = $"Scan complete · {AppliedModeDisplay} profile active.";

@@ -5,5 +5,4 @@ public sealed record ScanResult(
     IReadOnlyList<ProcessInfo> AllProcesses,
     IReadOnlyList<ProcessInfo> TopCpuProcesses,
     IReadOnlyList<ProcessInfo> TopMemoryProcesses,
-    IReadOnlyList<StartupApp> StartupApplications,
     int PotentialGamingImpactCount);

@@ -229,13 +229,12 @@ static async Task VerifyScanCancellationAsync()
 {
     var scanService = new ScanService(
         new CancelableProcessMonitor(),
-        new SystemMonitorService(),
-        new EmptyStartupAnalyzer());
+        new SystemMonitorService());
     using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(30));
 
     try
     {
-        await scanService.ScanAsync(true, [], cancellation.Token);
+        await scanService.ScanAsync(cancellation.Token);
         throw new InvalidOperationException("Canceled scan completed instead of throwing cancellation.");
     }
     catch (OperationCanceledException)
@@ -690,12 +689,6 @@ sealed class CancelableProcessMonitor : IProcessMonitorService
         await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
         return new ProcessCollectionSnapshot(0, []);
     }
-}
-
-sealed class EmptyStartupAnalyzer : IStartupAnalyzerService
-{
-    public Task<IReadOnlyList<StartupApp>> AnalyzeAsync(CancellationToken cancellationToken) =>
-        Task.FromResult<IReadOnlyList<StartupApp>>([]);
 }
 
 sealed class RecordingProgress : IProgress<LiveFpsSample>
