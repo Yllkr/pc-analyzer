@@ -7,7 +7,8 @@ param(
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 $project = Join-Path $root "PCAnalyzer\PCAnalyzer.csproj"
-(Get-Content $project) -replace '<Version>.*</Version>', "<Version>$Version</Version>" | Set-Content $project -Encoding utf8
+$text = [IO.File]::ReadAllText($project) -replace '<Version>.*</Version>', "<Version>$Version</Version>"
+[IO.File]::WriteAllText($project, $text, (New-Object Text.UTF8Encoding($false)))
 dotnet publish $project -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true `
     -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o (Join-Path $root "dist")
 gh release create "v$Version" (Join-Path $root "dist\PCAnalyzer.exe") -R Yllkr/pc-analyzer-releases --title "PC Analyzer $Version" --notes $Notes
