@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -21,26 +20,53 @@ if (args.Length == 3
     return 0;
 }
 
-if (args.Length == 3
-    && args[0] == "--live-smoke"
-    && int.TryParse(args[1], out int livePid))
+if (args.Length >= 2 && args[0] == "--live-smoke" && int.TryParse(args[1], out int livePid))
 {
-    using Process game = Process.GetProcessById(livePid);
-    var target = new ProcessInfo(livePid, game.ProcessName, 0, 0, ProcessCategory.Unknown,
-        ProcessRecommendation.Review, "Live smoke test", false);
-    var received = new RecordingProgress();
-    using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+    // Runs the live pipeline (ETW first, PresentMon fallback) against a process for 10 seconds
+    // and reports frames, FPS, delivery latency, and this process's CPU cost.
+    var stats = new LiveFrameStats();
+    long latencyTicks = 0, latencyMax = 0, frames = 0;
+    string source = "none";
+    var selector = new LiveFrameSourceSelector(
+        [new EtwPresentSource(), new PresentMonStdoutSource(args.Length >= 3 ? args[2] : PresentMonCaptureService.FindInstalledExecutable() ?? "")],
+        TimeSpan.FromSeconds(4));
+    LiveTelemetry? lastTelemetry = null;
+    using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+    TimeSpan cpuStart = Process.GetCurrentProcess().TotalProcessorTime;
+    var wall = Stopwatch.StartNew();
+    Task telemetry = new HardwareTelemetryService().RunAsync(() => livePid, sample => lastTelemetry = sample, cancellation.Token);
     try
     {
-        await new LiveFpsMonitorService().RunAsync(args[2], target, received, cancellation.Token);
+        await selector.RunAsync(livePid, frame =>
+        {
+            stats.Add(frame);
+            long delay = Stopwatch.GetTimestamp() - frame.ReceivedTicks;
+            Interlocked.Add(ref latencyTicks, delay);
+            if (delay > Interlocked.Read(ref latencyMax)) { Interlocked.Exchange(ref latencyMax, delay); }
+            Interlocked.Increment(ref frames);
+        }, status => source = $"{status.SourceName} ({status.Detail})", cancellation.Token);
     }
     catch (OperationCanceledException)
     {
     }
+    catch (Exception exception)
+    {
+        Console.WriteLine($"Live pipeline failed: {exception.Message}");
+    }
 
-    Assert(received.Samples.TryPeek(out LiveFpsSample? sample), "No live FPS samples arrived.");
-    long? vramBytes = new GpuMemoryProbe().ReadProcessDedicatedBytes(livePid);
-    Console.WriteLine($"Live samples: {received.Samples.Count}; latest: {sample?.Fps:F1} FPS ({sample?.Basis}); game dedicated VRAM: {vramBytes?.ToString() ?? "unavailable"} bytes");
+    try { await telemetry; } catch (OperationCanceledException) { }
+    double cpuPercent = (Process.GetCurrentProcess().TotalProcessorTime - cpuStart).TotalMilliseconds
+        / wall.Elapsed.TotalMilliseconds / Environment.ProcessorCount * 100;
+    LiveFrameSnapshot snapshot = stats.Snapshot(TimeSpan.FromMilliseconds(100));
+    Console.WriteLine($"Source: {source}");
+    Console.WriteLine($"Frames: {frames}; FPS {snapshot.Fps:F1}; frametime {snapshot.FrametimeMs:F2} ms; 1% low {snapshot.OnePercentLowFps:F1}");
+    if (frames > 0)
+    {
+        Console.WriteLine($"Present -> app delivery: {latencyTicks * 1000.0 / Stopwatch.Frequency / frames:F1} ms average, {latencyMax * 1000.0 / Stopwatch.Frequency:F1} ms max");
+    }
+
+    Console.WriteLine($"Telemetry: {lastTelemetry}");
+    Console.WriteLine($"Pipeline CPU cost: {cpuPercent:F2}% of total CPU");
     return 0;
 }
 
@@ -92,7 +118,13 @@ var tests = new (string Name, Func<Task> Run)[]
     ("Every profile does something different", VerifyProfilesDifferAsync),
     ("Game priority boost applies and restores", VerifyGamePriorityAsync),
     ("First process sample reports real CPU usage", VerifyFirstSampleCpuAsync),
-    ("Live FPS follows frame timing quickly", VerifyRollingFpsAsync),
+    ("Live FPS and frametime come from frame timestamps", VerifyLiveFrameStatsAsync),
+    ("Live FPS reacts within 100 ms of simulated time", VerifyLiveFpsReactionAsync),
+    ("Bursty frame delivery gives the same numbers", VerifyLiveBurstsAsync),
+    ("Live 1% low uses a rolling window", VerifyLiveOnePercentLowAsync),
+    ("Frame source falls back in order", VerifySourceFallbackAsync),
+    ("GPU usage sums processes per engine like Task Manager", VerifyGpuUsageAggregationAsync),
+    ("Overlay colors follow thresholds", VerifyOverlayThresholdsAsync),
     ("Tweak apply and undo round-trip the exact registry values", VerifyTweakRoundTripAsync),
     ("Tweaks are registered with honest metadata", VerifyTweakCatalogAsync),
     ("Game Boost restores everything it changed", VerifyGameBoostRestoreAsync),
@@ -635,23 +667,146 @@ static async Task VerifyFirstSampleCpuAsync()
     }
 }
 
-static Task VerifyRollingFpsAsync()
+static void Feed(LiveFrameStats stats, ref double clock, double intervalMs, int count)
 {
-    var counter = new RollingFpsCounter();
-    for (int index = 0; index < 400; index++)
+    for (int index = 0; index < count; index++)
     {
-        counter.Add(1000 / 160d);
+        clock += intervalMs;
+        stats.Add(new FrameEvent(clock, Stopwatch.GetTimestamp()));
+    }
+}
+
+static Task VerifyLiveFrameStatsAsync()
+{
+    var stats = new LiveFrameStats();
+    double clock = 0;
+    Feed(stats, ref clock, 1000 / 240d, 500);
+    LiveFrameSnapshot snapshot = stats.Snapshot(TimeSpan.FromMilliseconds(100));
+    Assert(snapshot.Fps is { } fps && Math.Abs(fps - 240) < 0.5, $"A steady 240 FPS stream read {snapshot.Fps:F1}.");
+    Assert(snapshot.FrametimeMs is { } ms && Math.Abs(ms - 4.1667) < 0.01, "The latest frametime is wrong.");
+    Assert(snapshot.RecentFrametimes.Length == LiveFrameStats.GraphLength, "The graph does not keep the recent frames.");
+
+    // A pause (alt-tab, loading screen) is not a frame.
+    clock += 5000;
+    stats.Add(new FrameEvent(clock, Stopwatch.GetTimestamp()));
+    Assert(stats.Snapshot(TimeSpan.FromMilliseconds(100)).FrametimeMs is { } last && last < 10,
+        "A multi-second pause was counted as one huge frame.");
+    return Task.CompletedTask;
+}
+
+static Task VerifyLiveFpsReactionAsync()
+{
+    var stats = new LiveFrameStats();
+    double clock = 0;
+    Feed(stats, ref clock, 1000 / 144d, 600);
+    // 100 ms after the game drops to 60 FPS, the Instant reading must already show it.
+    Feed(stats, ref clock, 1000 / 60d, 6);
+    double? instant = stats.Snapshot(LiveFrameStats.RefreshInterval(FpsRefreshMode.Instant)).Fps;
+    Assert(instant is { } now && Math.Abs(now - 60) < 1, $"Instant FPS read {instant:F1} 100 ms after a drop to 60.");
+    double? smooth = stats.Snapshot(LiveFrameStats.RefreshInterval(FpsRefreshMode.Smooth)).Fps;
+    Assert(smooth > instant, "Smooth mode does not average over a longer window.");
+    Assert(stats.Snapshot(TimeSpan.FromMilliseconds(100)).FrametimeMs is { } ft && Math.Abs(ft - 16.667) < 0.01,
+        "Frametime did not follow the newest frame.");
+
+    // At very low frame rates the window stretches to keep at least three frames.
+    var slow = new LiveFrameStats();
+    double slowClock = 0;
+    Feed(slow, ref slowClock, 200, 10);
+    Assert(slow.Snapshot(TimeSpan.FromMilliseconds(100)).Fps is { } five && Math.Abs(five - 5) < 0.01, "5 FPS was not measured.");
+    return Task.CompletedTask;
+}
+
+static Task VerifyLiveBurstsAsync()
+{
+    // PresentMon and ETW deliver frames in clumps; the timestamps, not arrival, decide the numbers.
+    var even = new LiveFrameStats();
+    var bursty = new LiveFrameStats();
+    double clockA = 0, clockB = 0;
+    Feed(even, ref clockA, 1000 / 165d, 330);
+    for (int burst = 0; burst < 33; burst++)
+    {
+        Feed(bursty, ref clockB, 1000 / 165d, 10);
     }
 
-    Assert(counter.Fps is { } steady && Math.Abs(steady - 160) < 0.5, "A steady 160 FPS stream was not reported as 160.");
+    LiveFrameSnapshot a = even.Snapshot(TimeSpan.FromMilliseconds(100));
+    LiveFrameSnapshot b = bursty.Snapshot(TimeSpan.FromMilliseconds(100));
+    Assert(a.Fps is { } fa && b.Fps is { } fb && Math.Abs(fa - fb) < 0.001 && Math.Abs(fb - 165) < 0.5,
+        "Bursty delivery changed the FPS reading.");
+    return Task.CompletedTask;
+}
 
-    // Half a second after the game drops to 60 FPS the reading must show it.
-    for (int index = 0; index < 32; index++)
+static Task VerifyLiveOnePercentLowAsync()
+{
+    var stats = new LiveFrameStats();
+    double clock = 0;
+    // 990 frames at 10 ms with 10 spikes of 40 ms: the P99 frame is a spike, so 1% low is 25 FPS.
+    for (int index = 0; index < 1000; index++)
     {
-        counter.Add(1000 / 60d);
+        Feed(stats, ref clock, index % 100 == 50 ? 40 : 10, 1);
     }
 
-    Assert(counter.Fps is { } dropped && Math.Abs(dropped - 60) < 1, "The reading lagged behind a drop to 60 FPS.");
+    Assert(stats.Snapshot(TimeSpan.FromMilliseconds(100)).OnePercentLowFps is { } low && Math.Abs(low - 25) < 0.1,
+        "The 1% low did not reflect the spikes.");
+
+    // Ten smooth seconds later the old spikes have left the rolling window.
+    Feed(stats, ref clock, 10, 1000);
+    Assert(stats.Snapshot(TimeSpan.FromMilliseconds(100)).OnePercentLowFps is { } recovered && Math.Abs(recovered - 100) < 0.1,
+        "The 1% low kept spikes older than its rolling window.");
+    return Task.CompletedTask;
+}
+
+static async Task VerifySourceFallbackAsync()
+{
+    var statuses = new List<string>();
+    int frames = 0;
+
+    // Unavailable → skipped; throwing → next; silent → next after the timeout; last one wins.
+    var selector = new LiveFrameSourceSelector(
+    [
+        new FakeFrameSource("Unavailable", unavailable: "no permission"),
+        new FakeFrameSource("Throws", throws: true),
+        new FakeFrameSource("Silent"),
+        new FakeFrameSource("Works", frames: 5)
+    ], TimeSpan.FromMilliseconds(200));
+    using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+    await selector.RunAsync(1, _ => frames++, status => statuses.Add($"{status.SourceName}:{status.Detail}"), cancellation.Token);
+    Assert(frames == 5, "Frames from the working source were not delivered.");
+    Assert(statuses.Last().StartsWith("Works:Active", StringComparison.Ordinal), "The active source was not reported.");
+    Assert(statuses.Last().Contains("Unavailable: no permission") && statuses.Last().Contains("Throws") && statuses.Last().Contains("Silent"),
+        "The fallback reasons were not reported.");
+
+    // The first source that delivers frames is kept; later ones are never started.
+    var first = new FakeFrameSource("ETW", frames: 3);
+    var second = new FakeFrameSource("PresentMon", frames: 3);
+    await new LiveFrameSourceSelector([first, second], TimeSpan.FromMilliseconds(200))
+        .RunAsync(1, _ => { }, _ => { }, CancellationToken.None);
+    Assert(first.Started && !second.Started, "A working first source was replaced.");
+}
+
+static Task VerifyGpuUsageAggregationAsync()
+{
+    (string, double)[] readings =
+    [
+        ("pid_100_luid_0x0_0x1_phys_0_eng_0_engtype_3D", 60),
+        ("pid_200_luid_0x0_0x1_phys_0_eng_0_engtype_3D", 25),
+        ("pid_100_luid_0x0_0x1_phys_0_eng_3_engtype_VideoDecode", 10),
+        ("pid_300_luid_0x0_0x2_phys_0_eng_0_engtype_3D", 40)
+    ];
+    Assert(HardwareTelemetryService.GpuUsageFromEngines(readings) is { } usage && Math.Abs(usage - 85) < 0.001,
+        "GPU usage is not the busiest engine summed across processes.");
+    Assert(HardwareTelemetryService.GpuUsageFromEngines([]) is null, "Missing GPU counters produced a value.");
+    return Task.CompletedTask;
+}
+
+static Task VerifyOverlayThresholdsAsync()
+{
+    Assert(StatThresholds.GpuTemp(86) == StatLevel.Bad && StatThresholds.GpuTemp(85) == StatLevel.Warning
+        && StatThresholds.GpuTemp(60) == StatLevel.Good && StatThresholds.GpuTemp(null) == StatLevel.Neutral,
+        "GPU temperature colors are wrong (above 85 °C must be red).");
+    Assert(StatThresholds.Fps(144) == StatLevel.Good && StatThresholds.Fps(45) == StatLevel.Warning && StatThresholds.Fps(20) == StatLevel.Bad,
+        "FPS colors are wrong.");
+    Assert(StatThresholds.Frametime(6.9) == StatLevel.Good && StatThresholds.Frametime(50) == StatLevel.Bad, "Frametime colors are wrong.");
+    Assert(StatThresholds.CpuTemp(92) == StatLevel.Bad && StatThresholds.CpuUsage(97) == StatLevel.Bad, "CPU colors are wrong.");
     return Task.CompletedTask;
 }
 
@@ -1023,9 +1178,31 @@ sealed class FakeBoostSystem : IBoostSystem
         new(id, id, OptimizationRiskLevel.Safe, status, id, state);
 }
 
-sealed class RecordingProgress : IProgress<LiveFpsSample>
+sealed class FakeFrameSource(string name, string? unavailable = null, bool throws = false, int frames = 0) : ILiveFrameSource
 {
-    public ConcurrentQueue<LiveFpsSample> Samples { get; } = new();
+    public bool Started { get; private set; }
 
-    public void Report(LiveFpsSample value) => Samples.Enqueue(value);
+    public string Name => name;
+
+    public string? UnavailableReason => unavailable;
+
+    public async Task RunAsync(int processId, Action<FrameEvent> onFrame, CancellationToken cancellationToken)
+    {
+        Started = true;
+        await Task.Yield();
+        if (throws)
+        {
+            throw new InvalidOperationException("session conflict");
+        }
+
+        if (frames == 0)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+        }
+
+        for (int index = 1; index <= frames; index++)
+        {
+            onFrame(new FrameEvent(index * 10, Stopwatch.GetTimestamp()));
+        }
+    }
 }

@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using PCAnalyzer.Benchmarking;
 using PCAnalyzer.Boost;
 using PCAnalyzer.Optimization;
 
@@ -15,6 +16,10 @@ public sealed class UserSettings
     public bool LiveMetricsEnabled { get; set; }
 
     public bool InGameOverlayEnabled { get; set; }
+
+    public FpsRefreshMode FpsRefreshMode { get; set; } = FpsRefreshMode.Instant;
+
+    public OverlaySettings Overlay { get; set; } = new();
 
     /// <summary>Benchmark runs captured before this moment are excluded from the current comparison.</summary>
     public DateTimeOffset? ComparisonStartedAt { get; set; }

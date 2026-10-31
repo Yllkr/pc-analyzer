@@ -38,10 +38,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private readonly UserSettings _settings;
     private readonly DispatcherTimer _refreshTimer;
     private readonly DispatcherTimer _captureProgressTimer;
-    private readonly DispatcherTimer _liveTelemetryTimer;
     private readonly SemaphoreSlim _liveTransitionGate = new(1, 1);
-    private readonly LiveFpsMonitorService _liveFpsMonitor = new();
-    private readonly GpuMemoryProbe _gpuMemoryProbe = new();
     private readonly CancellationTokenSource _lifetimeCancellation = new();
     private readonly object _scanSync = new();
     private readonly AsyncCommand _refreshCommand;
@@ -92,15 +89,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private CancellationTokenSource? _liveCancellation;
     private Task? _liveMonitorTask;
     private int _liveRevision;
-    private bool _liveTelemetryBusy;
-    private DateTimeOffset _lastLiveFrameAt;
     private bool _liveMetricsEnabled;
     private bool _inGameOverlayEnabled;
-    private string _liveFpsDisplay = "—";
-    private double? _liveFps;
-    private string _liveFpsBasisDisplay = "Waiting for frames";
-    private string _liveGameRamDisplay = "—";
-    private string _liveGameVramDisplay = "—";
     private string _liveStatus = "Off. Enable live counters after selecting a running game.";
     private string _presentMonExecutablePath = PresentMonCaptureService.FindInstalledExecutable() ?? string.Empty;
     private string _captureStatus = "Select a running game to record a 30-second baseline.";
@@ -133,6 +123,18 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             .ToArray();
 
         _settings = _settingsService.Load();
+        Live = new LiveMonitorViewModel(
+            System.Windows.Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher,
+            _logger,
+            _settings.FpsRefreshMode)
+        {
+            RefreshModeChanged = mode =>
+            {
+                _settings.FpsRefreshMode = mode;
+                TrySaveSettings();
+            }
+        };
+        _settings.Overlay.PropertyChanged += (_, _) => TrySaveSettings();
         _selectedPerformanceMode = _settings.SelectedPerformanceMode;
         _appliedPerformanceMode = _settings.AppliedPerformanceMode;
         _liveMetricsEnabled = _settings.LiveMetricsEnabled;
@@ -164,12 +166,6 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             Interval = TimeSpan.FromSeconds(1)
         };
         _captureProgressTimer.Tick += CaptureProgressTimer_Tick;
-        _liveTelemetryTimer = new DispatcherTimer(DispatcherPriority.Background)
-        {
-            Interval = TimeSpan.FromSeconds(2)
-        };
-        _liveTelemetryTimer.Tick += LiveTelemetryTimer_Tick;
-
         _refreshCommand = new AsyncCommand(
             RequestScanAsync,
             () => !IsApplying && !IsRestoring && !IsCapturing,
@@ -418,36 +414,14 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public int? OverlayTargetProcessId =>
         InGameOverlayEnabled && LiveMetricsEnabled && !IsCapturing ? SelectedCaptureTarget?.Id : null;
 
-    public string LiveFpsDisplay
-    {
-        get => _liveFpsDisplay;
-        private set => SetField(ref _liveFpsDisplay, value);
-    }
+    /// <summary>Live frame and hardware numbers for the selected game.</summary>
+    public LiveMonitorViewModel Live { get; }
 
-    /// <summary>Latest rolling FPS, or null while no frames are arriving.</summary>
-    public double? LiveFps
-    {
-        get => _liveFps;
-        private set => SetField(ref _liveFps, value);
-    }
+    /// <summary>What the in-game overlay shows; changes are saved immediately.</summary>
+    public OverlaySettings Overlay => _settings.Overlay;
 
-    public string LiveFpsBasisDisplay
-    {
-        get => _liveFpsBasisDisplay;
-        private set => SetField(ref _liveFpsBasisDisplay, value);
-    }
-
-    public string LiveGameRamDisplay
-    {
-        get => _liveGameRamDisplay;
-        private set => SetField(ref _liveGameRamDisplay, value);
-    }
-
-    public string LiveGameVramDisplay
-    {
-        get => _liveGameVramDisplay;
-        private set => SetField(ref _liveGameVramDisplay, value);
-    }
+    public void ReportHotkeyConflict() =>
+        LiveStatus = "The overlay hotkey is already used by another program. Choose a different one.";
 
     public string LiveStatus
     {
@@ -750,7 +724,6 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         _refreshTimer.Stop();
         _captureProgressTimer.Stop();
-        _liveTelemetryTimer.Stop();
         _lifetimeCancellation.Cancel();
         _captureCancellation?.Cancel();
         _liveCancellation?.Cancel();
@@ -777,9 +750,6 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         OnPropertyChanged(nameof(CaptureProgressPercent));
         OnPropertyChanged(nameof(CaptureCountdownDisplay));
     }
-
-    private async void LiveTelemetryTimer_Tick(object? sender, EventArgs e) =>
-        await SampleLiveTelemetryAsync();
 
     private async Task RequestScanAsync()
     {
@@ -1709,7 +1679,6 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _captureSecondsRemaining = PresentMonCaptureService.CaptureSeconds;
         IsCapturing = true;
         _liveCancellation?.Cancel();
-        _liveTelemetryTimer.Stop();
         if (LiveMetricsEnabled)
         {
             LiveStatus = "Live counters paused during the benchmark capture.";
@@ -1782,12 +1751,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 return;
             }
 
-            LiveFpsDisplay = "—";
-            LiveFps = null;
-            LiveFpsBasisDisplay = "Waiting for frames";
-            LiveGameRamDisplay = "—";
-            LiveGameVramDisplay = "—";
-            _lastLiveFrameAt = DateTimeOffset.MinValue;
+            Live.Clear();
 
             if (!LiveMetricsEnabled)
             {
@@ -1802,12 +1766,6 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 return;
             }
 
-            if (!File.Exists(PresentMonExecutablePath))
-            {
-                LiveStatus = "PresentMon was not found. Expand PresentMon path below and select its console executable.";
-                return;
-            }
-
             if (IsCapturing)
             {
                 LiveStatus = "Live counters paused during the benchmark capture.";
@@ -1817,9 +1775,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCancellation.Token);
             _liveCancellation = cancellation;
             LiveStatus = $"Connecting to {target.Name}…";
-            _liveTelemetryTimer.Start();
             _liveMonitorTask = RunLiveMonitorAsync(target, PresentMonExecutablePath, cancellation);
-            _ = SampleLiveTelemetryAsync();
         }
         catch (Exception exception)
         {
@@ -1837,7 +1793,6 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         Task? monitorTask = _liveMonitorTask;
         _liveCancellation = null;
         _liveMonitorTask = null;
-        _liveTelemetryTimer.Stop();
         if (cancellation is null)
         {
             return;
@@ -1857,31 +1812,27 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         string presentMonPath,
         CancellationTokenSource cancellation)
     {
-        var progress = new Progress<LiveFpsSample>(sample =>
-        {
-            if (_liveCancellation != cancellation || !LiveMetricsEnabled || IsCapturing)
-            {
-                return;
-            }
-
-            _lastLiveFrameAt = sample.ReceivedAt;
-            LiveFpsDisplay = $"{sample.Fps:F0} FPS";
-            LiveFps = sample.Fps;
-            LiveFpsBasisDisplay = sample.Basis;
-            LiveStatus = $"Live counters for {target.Name}. Measurements update while the game renders.";
-        });
-
         try
         {
-            await _liveFpsMonitor.RunAsync(presentMonPath, target, progress, cancellation.Token);
+            await Live.RunAsync(
+                target.Id,
+                presentMonPath,
+                source =>
+                {
+                    if (_liveCancellation == cancellation)
+                    {
+                        LiveStatus = $"Live counters for {target.Name} via {source}.";
+                    }
+                },
+                cancellation.Token);
             if (_liveCancellation == cancellation)
             {
-                LiveStatus = "PresentMon stopped. The game may have closed; refresh and select it again.";
+                LiveStatus = "Live frames stopped. The game may have closed; select it again.";
             }
         }
         catch (OperationCanceledException)
         {
-            // Turning the feature off or changing games stops only this monitoring helper.
+            // Turning the feature off or changing games stops only the monitoring session.
         }
         catch (Exception exception)
         {
@@ -1890,58 +1841,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 LiveStatus = $"Live FPS unavailable: {exception.Message}";
             }
 
-            await _logger.LogAsync("ERROR", "live_fps_failed", exception.GetType().Name);
-        }
-        finally
-        {
-            if (_liveCancellation == cancellation)
-            {
-                _liveTelemetryTimer.Stop();
-            }
-        }
-    }
-
-    private async Task SampleLiveTelemetryAsync()
-    {
-        if (_liveTelemetryBusy || !LiveMetricsEnabled || IsCapturing || SelectedCaptureTarget is null)
-        {
-            return;
-        }
-
-        _liveTelemetryBusy = true;
-        int processId = SelectedCaptureTarget.Id;
-        try
-        {
-            using Process target = Process.GetProcessById(processId);
-            LiveGameRamDisplay = ByteSizeFormatter.Format(target.WorkingSet64);
-            long? gpuBytes = await Task.Run(() => _gpuMemoryProbe.ReadProcessDedicatedBytes(processId));
-            if (LiveMetricsEnabled && !IsCapturing && SelectedCaptureTarget?.Id == processId)
-            {
-                LiveGameVramDisplay = gpuBytes is { } bytes
-                    ? ByteSizeFormatter.Format(bytes)
-                    : "Unavailable";
-                if (_lastLiveFrameAt != DateTimeOffset.MinValue
-                    && DateTimeOffset.UtcNow - _lastLiveFrameAt > TimeSpan.FromSeconds(3))
-                {
-                    LiveFpsDisplay = "—";
-                    LiveFps = null;
-                    LiveStatus = "Waiting for visible game frames…";
-                }
-            }
-        }
-        catch (Exception)
-        {
-            // Optional hardware counters must never take down the UI when a driver
-            // or performance-counter provider fails unexpectedly.
-            if (SelectedCaptureTarget?.Id == processId)
-            {
-                LiveGameRamDisplay = "Unavailable";
-                LiveGameVramDisplay = "Unavailable";
-            }
-        }
-        finally
-        {
-            _liveTelemetryBusy = false;
+            await _logger.LogAsync("ERROR", "live_fps_failed", exception.Message);
         }
     }
 

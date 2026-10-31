@@ -38,7 +38,8 @@ real before/after frame measurements instead of promising FPS numbers.
 - Game-specific 30-second frame capture through an installed PresentMon console executable
 - Saved before/after runs with average FPS, P99-based 1% low, and P99 frametime;
   multi-run comparisons that compare the gain against run-to-run spread; scene-change warning
-- Optional live FPS, game RAM/VRAM counters, and a click-through in-game FPS overlay
+- Real-time live FPS (direct ETW), frametime graph, 1% low, and hardware counters, plus an
+  RTSS-style click-through in-game overlay
 ## Profiles
 
 | Profile | Power plan | Game Mode | Selected game's CPU priority |
@@ -84,15 +85,16 @@ Capturing frames starts PresentMon for the selected process; canceling stops onl
 capture helper, never the game. Raw CSV captures and history stay under the user's
 local PCAnalyzer application-data folder.
 
-Live counters are **off by default**. Enabling them starts a separate PresentMon
-helper for the selected game; disabling them stops that helper. The app never
+Live counters are **off by default**. Enabling them starts a real-time ETW session
+(`PCAnalyzerLiveEtw`) for the selected game, or a PresentMon helper as a fallback;
+disabling them stops it. The app never
 injects code into the game. The optional FPS overlay is an ordinary topmost,
 click-through window positioned over the game; it is shown only while the game is
 the foreground window and is hidden during benchmark captures.
 
-PresentMon helpers use fixed trace-session names (`PCAnalyzerCapture`,
-`PCAnalyzerLive`) and reclaim or close their session after being stopped, so
-killed helpers cannot leak ETW sessions.
+Trace sessions use fixed names (`PCAnalyzerCapture`, `PCAnalyzerLive`,
+`PCAnalyzerLiveEtw`) and are reclaimed or closed after being stopped, so a killed
+helper or a crash cannot leak ETW sessions.
 ## Requirements
 
 - Windows 11
@@ -134,13 +136,41 @@ fabricated if capture fails or too few frames were recorded.
 ## Live Monitor
 
 Open **Live Monitor**, select the running game, then enable **Live counters**.
-The panel shows rolling FPS, the game's RAM working set, the game's dedicated
-VRAM usage, total system RAM use, and system CPU use. The toggle is saved across
-app launches and can be switched off at any time. FPS temporarily pauses while
-a before/after benchmark capture is running, then resumes. Game VRAM may show
-**Unavailable** or an inaccurate value on some GPUs or drivers; it is a Windows
-per-process counter, not a device-wide allocation or capacity reading. These
-counters appear in PC Analyzer, not on top of the game.
+
+- **Frame source.** Frames are read straight from Windows ETW present events (DXGI,
+  Direct3D 9, and DxgKrnl for Vulkan/OpenGL), the same providers PresentMon uses, filtered by
+  process inside Windows and flushed every 15 ms. If ETW cannot start (no permission, session
+  conflict) or delivers no frames within 4 seconds, the PresentMon helper process is used
+  instead. The active source and the reason for any fallback are shown under **Frame source**.
+  A PresentMon service/SDK source is not included yet. PresentMon CSV files are still used
+  for the 30-second benchmark captures.
+- **Timing.** Frames are handled on a dedicated background thread; only the newest values are
+  pushed to the UI at render priority and an update already waiting is never queued twice.
+  Frametime and the frametime graph update every frame. FPS is computed from the frames' own
+  timestamps and refreshes every 100 ms by default (**Instant**), or 250 ms (**Fast**) /
+  500 ms (**Smooth**). The 1% low uses a rolling 8-second window.
+- **Counters** (every 500 ms): system CPU %, GPU % (Windows "GPU Engine" counters, summed per
+  engine like Task Manager), CPU and GPU temperature (LibreHardwareMonitor; CPU temperature
+  needs its signed PawnIO driver), system RAM, the game's RAM working set, and the game's
+  dedicated VRAM. Anything Windows or the hardware does not report shows **N/A**.
+- **Latency.** Every 10 seconds the app logs `live_latency` (present → overlay updated) to the
+  application log and shows it in Live Monitor. Measured on Overwatch at 240 FPS: frames reach
+  the app about 30 ms after they are presented, and the whole live pipeline used about 0.6% of
+  total CPU.
+
+## In-game overlay
+
+Turn on **In-game FPS overlay** in Live Monitor. Like RTSS / MSI Afterburner it can show FPS,
+1% low, frametime, CPU and GPU usage, CPU and GPU temperature, RAM used, game VRAM, and a live
+frametime graph, color-coded green / yellow / red (for example GPU temperature above 85 °C is
+red). Choose the stats, corner, size, opacity, text color, and a global show/hide hotkey
+(default Ctrl+Shift+O) under **Overlay and refresh settings**.
+
+The overlay is an ordinary topmost, click-through window positioned over the game; nothing is
+injected into the game, so it is safe with anti-cheat. It follows the game through Windows
+event hooks (foreground and window-move events) instead of polling, shows only while the game
+is in front, and hides during benchmark captures. It works in **borderless and windowed**
+modes; **exclusive fullscreen is not supported** because Windows draws nothing over it.
 
 ## Build and run
 
@@ -150,8 +180,10 @@ dotnet run --project PCAnalyzer/PCAnalyzer.csproj
 PCAnalyzer.Verification/bin/Release/net9.0-windows/PCAnalyzer.Verification.exe
 ```
 
-Diagnostics: `PCAnalyzer.Verification.exe --health` prints the health check for this PC and
-`--thermal-smoke` samples the thermal sources for eight seconds.
+Diagnostics: `PCAnalyzer.Verification.exe --health` prints the health check for this PC,
+`--thermal-smoke` samples the thermal sources for eight seconds, and `--live-smoke <PID>`
+runs the live pipeline against a game for ten seconds and reports the frame source, FPS,
+delivery latency, and CPU cost.
 
 ## Next milestone
 

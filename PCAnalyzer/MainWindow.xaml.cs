@@ -12,6 +12,9 @@ public partial class MainWindow : Window
     private readonly MainViewModel _viewModel;
     private OverlayWindow? _overlay;
     private bool _closingAfterBoost;
+    private HwndSource? _hwndSource;
+    private const int HotkeyId = 0x5043;
+    private const int WmHotkey = 0x0312;
 
     public MainWindow()
     {
@@ -20,7 +23,20 @@ public partial class MainWindow : Window
         DataContext = _viewModel;
 
         _viewModel.PropertyChanged += ViewModel_PropertyChanged;
-        SourceInitialized += (_, _) => UseDarkTitleBar();
+        SourceInitialized += (_, _) =>
+        {
+            UseDarkTitleBar();
+            _hwndSource = HwndSource.FromHwnd(new WindowInteropHelper(this).Handle);
+            _hwndSource?.AddHook(WindowMessageHook);
+            RegisterOverlayHotkey();
+        };
+        _viewModel.Overlay.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(Models.OverlaySettings.Hotkey))
+            {
+                RegisterOverlayHotkey();
+            }
+        };
 
         Loaded += async (_, _) =>
         {
@@ -40,6 +56,7 @@ public partial class MainWindow : Window
         };
         Closed += (_, _) =>
         {
+            UnregisterHotKey(new WindowInteropHelper(this).Handle, HotkeyId);
             _overlay?.Close();
             _viewModel.Dispose();
         };
@@ -47,7 +64,7 @@ public partial class MainWindow : Window
 
     private void ViewModel_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(MainViewModel.OverlayTargetProcessId) or nameof(MainViewModel.LiveFps))
+        if (e.PropertyName is nameof(MainViewModel.OverlayTargetProcessId))
         {
             SyncOverlay();
         }
@@ -62,8 +79,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        _overlay ??= new OverlayWindow();
-        _overlay.SetReading(_viewModel.LiveFps);
+        _overlay ??= new OverlayWindow(_viewModel.Live, _viewModel.Overlay);
         _overlay.Track(processId);
     }
 
@@ -81,6 +97,41 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>A system-wide hotkey, so the overlay can be hidden or shown while the game has focus.</summary>
+    private void RegisterOverlayHotkey()
+    {
+        IntPtr handle = new WindowInteropHelper(this).Handle;
+        if (handle == IntPtr.Zero)
+        {
+            return;
+        }
+
+        UnregisterHotKey(handle, HotkeyId);
+        const uint alt = 0x1, control = 0x2, shift = 0x4, noRepeat = 0x4000;
+        (uint modifiers, uint key) = _viewModel.Overlay.Hotkey switch
+        {
+            Models.OverlayHotkey.CtrlShiftO => (control | shift, 0x4Fu),
+            Models.OverlayHotkey.CtrlShiftF10 => (control | shift, 0x79u),
+            Models.OverlayHotkey.AltF12 => (alt, 0x7Bu),
+            _ => (0u, 0u)
+        };
+        if (key != 0 && !RegisterHotKey(handle, HotkeyId, modifiers | noRepeat, key))
+        {
+            _viewModel.ReportHotkeyConflict();
+        }
+    }
+
+    private IntPtr WindowMessageHook(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (message == WmHotkey && wParam.ToInt32() == HotkeyId)
+        {
+            _overlay?.ToggleHidden();
+            handled = true;
+        }
+
+        return IntPtr.Zero;
+    }
+
     private void UseDarkTitleBar()
     {
         // DWMWA_USE_IMMERSIVE_DARK_MODE; ignored on Windows builds that lack it.
@@ -88,6 +139,14 @@ public partial class MainWindow : Window
         IntPtr handle = new WindowInteropHelper(this).Handle;
         DwmSetWindowAttribute(handle, 20, ref enabled, sizeof(int));
     }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint modifiers, uint virtualKey);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);

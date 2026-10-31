@@ -1254,9 +1254,9 @@
                                     </Grid.ColumnDefinitions>
                                     <StackPanel>
                                         <TextBlock Text="Live game counters" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,4" />
-                                        <TextBlock Text="Rolling FPS and memory for the selected game. The in-game overlay draws a small click-through FPS box over the game's top-left corner; nothing is injected into the game."
+                                        <TextBlock Text="Real-time FPS, 1% low, frametime, usage, temperatures, and memory for the selected game. The in-game overlay draws these over the game like RTSS; nothing is injected into the game."
                                                    Style="{StaticResource HintTextStyle}" FontSize="12.5" />
-                                        <TextBlock Text="The overlay works in borderless or windowed mode, not exclusive fullscreen, and hides itself during benchmark captures."
+                                        <TextBlock Text="The overlay works in borderless or windowed mode, not exclusive fullscreen, and hides itself during benchmark captures. Frames come straight from Windows ETW present events; PresentMon is only a fallback."
                                                    Style="{StaticResource HintTextStyle}" Margin="0,4,0,0" />
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" Margin="24,4,0,0" VerticalAlignment="Top">
@@ -1315,51 +1315,113 @@
 
                         <Grid>
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="1.1*" />
+                                <ColumnDefinition Width="1.3*" />
                                 <ColumnDefinition Width="1*" />
                                 <ColumnDefinition Width="1*" />
-                                <ColumnDefinition Width="1.2*" />
-                                <ColumnDefinition Width="0.8*" />
+                                <ColumnDefinition Width="1*" />
                             </Grid.ColumnDefinitions>
                             <Border Grid.Column="0" Style="{StaticResource MetricCardStyle}" Margin="0,0,5,0">
                                 <StackPanel>
                                     <TextBlock Text="LIVE FPS" Style="{StaticResource MetricLabelStyle}" />
-                                    <TextBlock Text="{Binding LiveFpsDisplay}" Style="{StaticResource MetricValueStyle}" />
-                                    <TextBlock Text="{Binding LiveFpsBasisDisplay}" Foreground="{StaticResource MutedTextBrush}" Margin="0,8,0,0" />
+                                    <TextBlock Text="{Binding Live.FpsDisplay}" Style="{StaticResource MetricValueStyle}" FontSize="34" />
+                                    <TextBlock Foreground="{StaticResource MutedTextBrush}" Margin="0,4,0,0">
+                                        <Run Text="1% low " /><Run Text="{Binding Live.OnePercentLowDisplay, Mode=OneWay}" Foreground="#F2F5FA" FontWeight="SemiBold" /><Run Text="  ·  frame " /><Run Text="{Binding Live.FrametimeDisplay, Mode=OneWay}" Foreground="#F2F5FA" FontWeight="SemiBold" />
+                                    </TextBlock>
+                                    <controls:FrametimeGraph Values="{Binding Live.Frametimes}" Height="44" Margin="0,10,0,0" />
                                 </StackPanel>
                             </Border>
                             <Border Grid.Column="1" Style="{StaticResource MetricCardStyle}" Margin="5,0">
                                 <StackPanel>
-                                    <TextBlock Text="GAME RAM" Style="{StaticResource MetricLabelStyle}" />
-                                    <TextBlock Text="{Binding LiveGameRamDisplay}" Style="{StaticResource MetricValueStyle}" FontSize="20" />
-                                    <TextBlock Text="Working set" Foreground="{StaticResource MutedTextBrush}" Margin="0,8,0,0" />
+                                    <TextBlock Text="CPU / GPU USAGE" Style="{StaticResource MetricLabelStyle}" />
+                                    <TextBlock Style="{StaticResource MetricValueStyle}" FontSize="20">
+                                        <Run Text="{Binding Live.CpuDisplay, Mode=OneWay}" /><Run Text="  /  " Foreground="{StaticResource MutedTextBrush}" /><Run Text="{Binding Live.GpuDisplay, Mode=OneWay}" />
+                                    </TextBlock>
+                                    <TextBlock Text="CPU / GPU TEMP" Style="{StaticResource MetricLabelStyle}" Margin="0,14,0,0" />
+                                    <TextBlock Style="{StaticResource MetricValueStyle}" FontSize="20">
+                                        <Run Text="{Binding Live.CpuTempDisplay, Mode=OneWay}" /><Run Text="  /  " Foreground="{StaticResource MutedTextBrush}" /><Run Text="{Binding Live.GpuTempDisplay, Mode=OneWay}" />
+                                    </TextBlock>
                                 </StackPanel>
                             </Border>
                             <Border Grid.Column="2" Style="{StaticResource MetricCardStyle}" Margin="5,0">
                                 <StackPanel>
-                                    <TextBlock Text="GAME VRAM" Style="{StaticResource MetricLabelStyle}" />
-                                    <TextBlock Text="{Binding LiveGameVramDisplay}" Style="{StaticResource MetricValueStyle}" FontSize="20" />
-                                    <TextBlock Text="Dedicated usage" Foreground="{StaticResource MutedTextBrush}" Margin="0,8,0,0" />
+                                    <TextBlock Text="GAME RAM" Style="{StaticResource MetricLabelStyle}" />
+                                    <TextBlock Text="{Binding Live.GameRamDisplay}" Style="{StaticResource MetricValueStyle}" FontSize="20" />
+                                    <TextBlock Text="GAME VRAM" Style="{StaticResource MetricLabelStyle}" Margin="0,14,0,0" />
+                                    <TextBlock Text="{Binding Live.GameVramDisplay}" Style="{StaticResource MetricValueStyle}" FontSize="20" />
                                 </StackPanel>
                             </Border>
-                            <Border Grid.Column="3" Style="{StaticResource MetricCardStyle}" Margin="5,0">
+                            <Border Grid.Column="3" Style="{StaticResource MetricCardStyle}" Margin="5,0,0,0">
                                 <StackPanel>
                                     <TextBlock Text="SYSTEM RAM" Style="{StaticResource MetricLabelStyle}" />
-                                    <TextBlock Text="{Binding SystemSnapshot.MemoryDisplay}" Style="{StaticResource MetricValueStyle}" FontSize="17" />
-                                    <TextBlock Text="Used / total" Foreground="{StaticResource MutedTextBrush}" Margin="0,8,0,0" />
-                                </StackPanel>
-                            </Border>
-                            <Border Grid.Column="4" Style="{StaticResource MetricCardStyle}" Margin="5,0,0,0">
-                                <StackPanel>
-                                    <TextBlock Text="CPU" Style="{StaticResource MetricLabelStyle}" />
-                                    <TextBlock Text="{Binding SystemSnapshot.CpuDisplay}" Style="{StaticResource MetricValueStyle}" />
-                                    <TextBlock Text="System load" Foreground="{StaticResource MutedTextBrush}" Margin="0,8,0,0" />
+                                    <TextBlock Text="{Binding Live.RamDisplay}" Style="{StaticResource MetricValueStyle}" FontSize="17" />
+                                    <TextBlock Text="FRAME SOURCE" Style="{StaticResource MetricLabelStyle}" Margin="0,14,0,0" />
+                                    <TextBlock Text="{Binding Live.SourceDisplay}" Foreground="#C7D2E0" TextWrapping="Wrap" Margin="0,4,0,0" />
+                                    <TextBlock Text="{Binding Live.LatencyDisplay}" Style="{StaticResource HintTextStyle}" Margin="0,4,0,0" />
                                 </StackPanel>
                             </Border>
                         </Grid>
-                        <TextBlock Text="Game VRAM comes from Windows per-process GPU counters and can be unavailable or inaccurate on some drivers. FPS comes from PresentMon frame timing; values pause during a benchmark capture."
-                                   Foreground="{StaticResource MutedTextBrush}" FontSize="11"
-                                   TextWrapping="Wrap" Margin="2,11,2,0" />
+
+                        <Border Style="{StaticResource MetricCardStyle}" Margin="0,10,0,0">
+                            <StackPanel>
+                                <TextBlock Text="Overlay and refresh settings" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,10" />
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="1.2*" />
+                                        <ColumnDefinition Width="20" />
+                                        <ColumnDefinition Width="1*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <TextBlock Text="SHOW IN OVERLAY" Style="{StaticResource MetricLabelStyle}" Margin="0,0,0,8" />
+                                        <UniformGrid Columns="2">
+                                            <CheckBox Content="FPS" IsChecked="{Binding Overlay.ShowFps}" Style="{StaticResource ToggleSwitchStyle}" Margin="0,0,0,8" />
+                                            <CheckBox Content="1% low" IsChecked="{Binding Overlay.ShowOnePercentLow}" Style="{StaticResource ToggleSwitchStyle}" Margin="0,0,0,8" />
+                                            <CheckBox Content="Frametime" IsChecked="{Binding Overlay.ShowFrametime}" Style="{StaticResource ToggleSwitchStyle}" Margin="0,0,0,8" />
+                                            <CheckBox Content="Frametime graph" IsChecked="{Binding Overlay.ShowGraph}" Style="{StaticResource ToggleSwitchStyle}" Margin="0,0,0,8" />
+                                            <CheckBox Content="CPU usage" IsChecked="{Binding Overlay.ShowCpuUsage}" Style="{StaticResource ToggleSwitchStyle}" Margin="0,0,0,8" />
+                                            <CheckBox Content="GPU usage" IsChecked="{Binding Overlay.ShowGpuUsage}" Style="{StaticResource ToggleSwitchStyle}" Margin="0,0,0,8" />
+                                            <CheckBox Content="CPU temperature" IsChecked="{Binding Overlay.ShowCpuTemp}" Style="{StaticResource ToggleSwitchStyle}" Margin="0,0,0,8" />
+                                            <CheckBox Content="GPU temperature" IsChecked="{Binding Overlay.ShowGpuTemp}" Style="{StaticResource ToggleSwitchStyle}" Margin="0,0,0,8" />
+                                            <CheckBox Content="RAM used" IsChecked="{Binding Overlay.ShowRam}" Style="{StaticResource ToggleSwitchStyle}" Margin="0,0,0,8" />
+                                            <CheckBox Content="Game VRAM" IsChecked="{Binding Overlay.ShowVram}" Style="{StaticResource ToggleSwitchStyle}" Margin="0,0,0,8" />
+                                        </UniformGrid>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="FPS REFRESH" Style="{StaticResource MetricLabelStyle}" Margin="0,0,0,5" />
+                                        <ComboBox ItemsSource="{Binding Live.RefreshModes, Mode=OneTime}" SelectedItem="{Binding Live.RefreshMode}"
+                                                  Style="{StaticResource DarkComboBoxStyle}"
+                                                  ToolTip="Instant = 100 ms, Fast = 250 ms, Smooth = 500 ms. Frametime and the graph update every frame." />
+                                        <TextBlock Text="POSITION" Style="{StaticResource MetricLabelStyle}" Margin="0,10,0,5" />
+                                        <ComboBox ItemsSource="{Binding Overlay.Corners, Mode=OneTime}" SelectedItem="{Binding Overlay.Corner}"
+                                                  Style="{StaticResource DarkComboBoxStyle}" />
+                                        <TextBlock Text="TEXT COLOR" Style="{StaticResource MetricLabelStyle}" Margin="0,10,0,5" />
+                                        <ComboBox ItemsSource="{Binding Overlay.TextColors, Mode=OneTime}" SelectedItem="{Binding Overlay.TextColor}"
+                                                  Style="{StaticResource DarkComboBoxStyle}">
+                                            <ComboBox.ItemTemplate>
+                                                <DataTemplate>
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <Border Width="14" Height="14" CornerRadius="3" Background="{Binding}" Margin="0,0,8,0" />
+                                                        <TextBlock Text="{Binding}" />
+                                                    </StackPanel>
+                                                </DataTemplate>
+                                            </ComboBox.ItemTemplate>
+                                        </ComboBox>
+                                        <TextBlock Text="SHOW / HIDE HOTKEY" Style="{StaticResource MetricLabelStyle}" Margin="0,10,0,5" />
+                                        <ComboBox ItemsSource="{Binding Overlay.Hotkeys, Mode=OneTime}" SelectedItem="{Binding Overlay.Hotkey}"
+                                                  Style="{StaticResource DarkComboBoxStyle}" />
+                                        <TextBlock Margin="0,10,0,5" Style="{StaticResource MetricLabelStyle}">
+                                            <Run Text="SIZE " /><Run Text="{Binding Overlay.Scale, StringFormat={}{0:P0}, Mode=OneWay}" />
+                                        </TextBlock>
+                                        <Slider Minimum="0.6" Maximum="2" Value="{Binding Overlay.Scale}" TickFrequency="0.1" IsSnapToTickEnabled="True" />
+                                        <TextBlock Margin="0,8,0,5" Style="{StaticResource MetricLabelStyle}">
+                                            <Run Text="OPACITY " /><Run Text="{Binding Overlay.Opacity, StringFormat={}{0:P0}, Mode=OneWay}" />
+                                        </TextBlock>
+                                        <Slider Minimum="0.3" Maximum="1" Value="{Binding Overlay.Opacity}" TickFrequency="0.05" IsSnapToTickEnabled="True" />
+                                    </StackPanel>
+                                </Grid>
+                                <TextBlock Text="The overlay is an ordinary click-through window above the game, so nothing is injected (safe with anti-cheat). It works in borderless and windowed modes; exclusive fullscreen is not supported because Windows draws nothing on top of it. Values Windows or your hardware do not expose show N/A. CPU temperature needs the PawnIO driver that LibreHardwareMonitor uses."
+                                           Style="{StaticResource HintTextStyle}" Margin="0,12,0,0" />
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
                 </ScrollViewer>
             </TabItem>

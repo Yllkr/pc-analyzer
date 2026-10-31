@@ -2,7 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
-using System.Runtime.InteropServices;
+using PCAnalyzer.Services;
 
 namespace PCAnalyzer.Benchmarking;
 
@@ -117,7 +117,7 @@ public sealed class ThermalMonitor
     public async Task<ThermalAssessment> MonitorAsync(Task capture, CancellationToken cancellationToken)
     {
         var samples = new List<ThermalSample>();
-        using var counters = PdhCounters.TryOpen(
+        using PdhQuery? counters = PdhQuery.TryOpen(
         [
             @"\Processor Information(_Total)\% Processor Performance",
             @"\Processor Information(_Total)\% Performance Limit",
@@ -129,7 +129,7 @@ public sealed class ThermalMonitor
         while (!capture.IsCompleted && !cancellationToken.IsCancellationRequested)
         {
             await Task.WhenAny(capture, Task.Delay(Interval, CancellationToken.None)).ConfigureAwait(false);
-            double?[] cpu = counters?.Sample() ?? [null, null, null, null];
+            double?[] cpu = Sample(counters);
             (double? gpuTemp, double? gpuClock, bool? slowdown) = gpu?.Latest ?? (null, null, null);
             // Thermal zones report Kelvin.
             double? zone = cpu[2] is { } kelvin ? kelvin - 273.15 : null;
@@ -139,125 +139,23 @@ public sealed class ThermalMonitor
         return ThermalAssessment.Evaluate(samples);
     }
 
-    /// <summary>Minimal PDH wrapper. For wildcard counters the hottest / most limited instance is used.</summary>
-    private sealed class PdhCounters : IDisposable
+    /// <summary>Thermal zones and limits keep the hottest / most limited instance.</summary>
+    private static double?[] Sample(PdhQuery? counters)
     {
-        private const uint PdhMoreData = 0x800007D2;
-        private const uint PdhFormatDouble = 0x00000200;
-        private readonly IntPtr _query;
-        private readonly IntPtr?[] _counters;
-        private readonly bool[] _useMinimum;
-
-        private PdhCounters(IntPtr query, IntPtr?[] counters, bool[] useMinimum)
+        var values = new double?[4];
+        if (counters is null || !counters.Collect())
         {
-            _query = query;
-            _counters = counters;
-            _useMinimum = useMinimum;
-        }
-
-        public static PdhCounters? TryOpen(IReadOnlyList<string> paths)
-        {
-            try
-            {
-                if (PdhOpenQueryW(null, IntPtr.Zero, out IntPtr query) != 0)
-                {
-                    return null;
-                }
-
-                var counters = new IntPtr?[paths.Count];
-                for (int index = 0; index < paths.Count; index++)
-                {
-                    counters[index] = PdhAddEnglishCounterW(query, paths[index], IntPtr.Zero, out IntPtr counter) == 0 ? counter : null;
-                }
-
-                PdhCollectQueryData(query);
-                return new PdhCounters(query, counters, paths.Select(path => path.Contains("Limit", StringComparison.Ordinal)).ToArray());
-            }
-            catch (Exception exception) when (exception is DllNotFoundException or EntryPointNotFoundException)
-            {
-                return null;
-            }
-        }
-
-        public double?[] Sample()
-        {
-            var values = new double?[_counters.Length];
-            if (PdhCollectQueryData(_query) != 0)
-            {
-                return values;
-            }
-
-            for (int index = 0; index < _counters.Length; index++)
-            {
-                if (_counters[index] is { } counter)
-                {
-                    double[] readings = ReadArray(counter);
-                    values[index] = readings.Length == 0 ? null : _useMinimum[index] ? readings.Min() : readings.Max();
-                }
-            }
-
             return values;
         }
 
-        private static double[] ReadArray(IntPtr counter)
+        for (int index = 0; index < values.Length; index++)
         {
-            uint size = 0, count = 0;
-            if (PdhGetFormattedCounterArrayW(counter, PdhFormatDouble, ref size, ref count, IntPtr.Zero) != PdhMoreData || size == 0)
-            {
-                return [];
-            }
-
-            IntPtr buffer = Marshal.AllocHGlobal((int)size);
-            try
-            {
-                if (PdhGetFormattedCounterArrayW(counter, PdhFormatDouble, ref size, ref count, buffer) != 0)
-                {
-                    return [];
-                }
-
-                int itemSize = Marshal.SizeOf<PdhFormattedItem>();
-                var values = new List<double>();
-                for (int index = 0; index < count; index++)
-                {
-                    PdhFormattedItem item = Marshal.PtrToStructure<PdhFormattedItem>(buffer + index * itemSize);
-                    if (item.CStatus is 0 or 1 && double.IsFinite(item.DoubleValue))
-                    {
-                        values.Add(item.DoubleValue);
-                    }
-                }
-
-                return values.ToArray();
-            }
-            finally
-            {
-                Marshal.FreeHGlobal(buffer);
-            }
+            double[] readings = counters.Read(index).Select(reading => reading.Value).ToArray();
+            bool isLimit = index is 1 or 3;
+            values[index] = readings.Length == 0 ? null : isLimit ? readings.Min() : readings.Max();
         }
 
-        public void Dispose() => PdhCloseQuery(_query);
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct PdhFormattedItem
-        {
-            public IntPtr Name;
-            public uint CStatus;
-            public double DoubleValue;
-        }
-
-        [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
-        private static extern uint PdhOpenQueryW(string? dataSource, IntPtr userData, out IntPtr query);
-
-        [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
-        private static extern uint PdhAddEnglishCounterW(IntPtr query, string fullCounterPath, IntPtr userData, out IntPtr counter);
-
-        [DllImport("pdh.dll")]
-        private static extern uint PdhCollectQueryData(IntPtr query);
-
-        [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
-        private static extern uint PdhGetFormattedCounterArrayW(IntPtr counter, uint format, ref uint bufferSize, ref uint itemCount, IntPtr itemBuffer);
-
-        [DllImport("pdh.dll")]
-        private static extern uint PdhCloseQuery(IntPtr query);
+        return values;
     }
 
     /// <summary>Streams temperature, SM clock, and thermal-slowdown flags from nvidia-smi when it is installed.</summary>
