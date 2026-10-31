@@ -507,6 +507,9 @@ static Task VerifyLauncherClassificationAsync()
     Assert(overlay.Category == ProcessCategory.Overlay, "The Epic overlay was classified as a game.");
     Assert(crash.Category != ProcessCategory.Game, "A crash reporter in a game folder was classified as a game.");
     Assert(game.Category == ProcessCategory.Game, "A Steam game was not recognized.");
+    ProcessClassification storeCod = service.Classify(
+        "cod", @"C:\Program Files\WindowsApps8985CA0.COREBase_1.0.248.0_x64_ar_5bkah9njm3e9g\cod.exe");
+    Assert(storeCod.Category == ProcessCategory.Game, "Call of Duty from the Xbox app was not recognized.");
     return Task.CompletedTask;
 }
 
