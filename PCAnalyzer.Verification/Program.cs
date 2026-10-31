@@ -2,11 +2,14 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Microsoft.Win32;
 using PCAnalyzer.Benchmarking;
+using PCAnalyzer.Boost;
 using PCAnalyzer.Health;
 using PCAnalyzer.Models;
 using PCAnalyzer.Optimization;
 using PCAnalyzer.Optimization.Actions;
+using PCAnalyzer.Optimization.Tweaks;
 using PCAnalyzer.Services;
 
 if (args.Length == 3
@@ -83,7 +86,16 @@ var tests = new (string Name, Func<Task> Run)[]
     ("Every profile does something different", VerifyProfilesDifferAsync),
     ("Game priority boost applies and restores", VerifyGamePriorityAsync),
     ("First process sample reports real CPU usage", VerifyFirstSampleCpuAsync),
-    ("Live FPS follows frame timing quickly", VerifyRollingFpsAsync)
+    ("Live FPS follows frame timing quickly", VerifyRollingFpsAsync),
+    ("Tweak apply and undo round-trip the exact registry values", VerifyTweakRoundTripAsync),
+    ("Tweaks are registered with honest metadata", VerifyTweakCatalogAsync),
+    ("Game Boost restores everything it changed", VerifyGameBoostRestoreAsync),
+    ("Game Boost never touches protected processes", VerifyGameBoostPolicyAsync),
+    ("Process suspend and resume work on a real process", VerifyProcessSuspendAsync),
+    ("Bottleneck thresholds follow GPU busy vs frame time", VerifyBottleneckThresholdsAsync),
+    ("RAM speed check flags memory below its rated speed", VerifyRamSpeedRuleAsync),
+    ("Health rules flag refresh rate, driver age and power saver", VerifyHealthRulesAsync),
+    ("Thermal assessment flags throttling and never guesses", VerifyThermalAssessmentAsync)
 };
 
 int failures = 0;
@@ -637,6 +649,236 @@ static Task VerifyRollingFpsAsync()
     return Task.CompletedTask;
 }
 
+static async Task VerifyTweakRoundTripAsync()
+{
+    string keyPath = $@"Software\PCAnalyzerVerification\{Guid.NewGuid():N}";
+    using (RegistryKey key = Registry.CurrentUser.CreateSubKey(keyPath))
+    {
+        key.SetValue("Existing", 5, RegistryValueKind.DWord);
+        key.SetValue("Mask", new byte[] { 1, 2, 3 }, RegistryValueKind.Binary);
+    }
+
+    try
+    {
+        var settings = new UserSettings();
+        var tweak = new TestRegistryTweak(keyPath);
+        OptimizationEngine engine = new(new InMemorySettingsService(settings), new NullLogger(), new OptimizationActionLibrary([tweak]));
+        OptimizationContext context = CreateContext(settings, PerformanceMode.MaximumFps);
+
+        Assert(!(await tweak.DetectAsync(CancellationToken.None)).IsApplied, "The tweak was detected as applied before Apply.");
+        OptimizationActionResult applied = await engine.ApplyActionAsync(tweak, context, CancellationToken.None);
+        Assert(applied.Status == OptimizationResultStatus.Applied, $"The tweak did not apply: {applied.Message}");
+        Assert(settings.AppliedOptimizationStates.Count == 1, "The previous values were not saved for Undo.");
+        Assert((await tweak.DetectAsync(CancellationToken.None)).IsApplied, "The applied tweak was not detected.");
+        using (RegistryKey key = Registry.CurrentUser.OpenSubKey(keyPath)!)
+        {
+            Assert(key.GetValue("Existing") is 1 && key.GetValue("Added") is "on", "The tweak values were not written.");
+        }
+
+        OptimizationActionResult again = await engine.ApplyActionAsync(tweak, context, CancellationToken.None);
+        Assert(again.Status == OptimizationResultStatus.AlreadyOptimized, "Re-applying overwrote the saved previous values.");
+
+        IReadOnlyList<OptimizationActionResult> undone = await engine.RestoreAsync(
+            context, state => state.ActionId == tweak.Id, null, CancellationToken.None);
+        Assert(undone.Single().Status == OptimizationResultStatus.Restored, "Undo did not report success.");
+        Assert(settings.AppliedOptimizationStates.Count == 0, "The Undo record was kept after restoring.");
+        using (RegistryKey key = Registry.CurrentUser.OpenSubKey(keyPath)!)
+        {
+            Assert(key.GetValue("Existing") is 5, "The original DWORD value was not restored.");
+            Assert(key.GetValue("Added") is null, "A value that did not exist before was left behind.");
+            Assert(key.GetValue("Mask") is byte[] mask && mask.SequenceEqual(new byte[] { 1, 2, 3 }), "The original binary value was not restored.");
+        }
+
+        // A value changed again outside PC Analyzer after Apply is left alone by Undo.
+        await engine.ApplyActionAsync(tweak, context, CancellationToken.None);
+        using (RegistryKey key = Registry.CurrentUser.OpenSubKey(keyPath, true)!)
+        {
+            key.SetValue("Existing", 9, RegistryValueKind.DWord);
+        }
+
+        await engine.RestoreAsync(context, state => state.ActionId == tweak.Id, null, CancellationToken.None);
+        using (RegistryKey key = Registry.CurrentUser.OpenSubKey(keyPath)!)
+        {
+            Assert(key.GetValue("Existing") is 9, "Undo overwrote a value the user changed afterwards.");
+            Assert(key.GetValue("Added") is null, "Undo skipped values it still owned.");
+        }
+    }
+    finally
+    {
+        Registry.CurrentUser.DeleteSubKeyTree(keyPath, false);
+    }
+}
+
+static Task VerifyTweakCatalogAsync()
+{
+    IReadOnlyList<ITweak> tweaks = new OptimizationActionLibrary().Tweaks;
+    Assert(tweaks.Count == 9, $"Expected 9 tweaks, found {tweaks.Count}.");
+    Assert(tweaks.All(tweak => tweak.IsReversible && !string.IsNullOrWhiteSpace(tweak.ExpectedBenefit)),
+        "Every tweak must be reversible and state its expected benefit.");
+    Assert(tweaks.Where(tweak => tweak.RiskLevel == OptimizationRiskLevel.Advanced)
+            .All(tweak => !string.IsNullOrWhiteSpace(tweak.TradeOff)),
+        "Every Advanced tweak must explain its trade-off.");
+    Assert(tweaks.Select(tweak => tweak.Id).Distinct().Count() == tweaks.Count, "Tweak IDs are not unique.");
+    Assert(!tweaks.Any(tweak => System.Text.RegularExpressions.Regex.IsMatch(tweak.ExpectedBenefit, @"\+\d+\s*FPS")),
+        "A tweak promises a fixed FPS gain.");
+    return Task.CompletedTask;
+}
+
+static async Task VerifyGameBoostRestoreAsync()
+{
+    var system = new FakeBoostSystem();
+    system.Processes[101] = ("chrome", 1);
+    system.Processes[102] = ("chrome", 2);
+    system.Processes[201] = ("OneDrive", 3);
+    system.RunningServices.UnionWith(["WSearch", "wuauserv"]);
+    BoostCandidate[] selected =
+    [
+        new(BoostItemKind.App, "chrome", "Chrome", "", true, false, [101, 102]),
+        new(BoostItemKind.App, "OneDrive", "OneDrive", "", true, false, [201]),
+        new(BoostItemKind.App, "audiodg", "Audio", "", true, false, [301]),
+        new(BoostItemKind.Service, "WSearch", "Search", "", true, true, []),
+        new(BoostItemKind.Service, "wuauserv", "Update", "", true, true, []),
+        new(BoostItemKind.Service, "BITS", "BITS", "", true, true, [])
+    ];
+    system.Processes[301] = ("audiodg", 4);
+
+    BoostSession? persisted = null;
+    var service = new GameBoostService(system);
+    (BoostSession session, BoostOutcome _) = await service.StartAsync(
+        999, "game", selected, value => persisted = value, CancellationToken.None);
+
+    Assert(system.Suspended.SetEquals([101, 102, 201]), "The selected apps were not all paused.");
+    Assert(!system.Suspended.Contains(301), "A protected audio process was paused.");
+    Assert(!system.RunningServices.Contains("WSearch") && !system.RunningServices.Contains("wuauserv"),
+        "The selected running services were not paused.");
+    Assert(session.StoppedServices.SequenceEqual(["WSearch", "wuauserv"]), "A service that was not running was recorded as stopped.");
+    Assert(persisted == session && session.PowerState is not null && session.PriorityState is not null,
+        "The session was not saved with power and priority state.");
+
+    // PID 102 exited and the ID was reused by another program: it must not be resumed.
+    system.Processes[102] = ("chrome", 99);
+    BoostOutcome ended = await service.EndAsync(session);
+
+    Assert(system.Suspended.SetEquals([102]) && system.ResumedIds.SetEquals([101, 201]),
+        "Paused apps were not resumed exactly (or a reused process ID was resumed).");
+    Assert(system.RunningServices.SetEquals(["WSearch", "wuauserv"]), "Stopped services were not restarted.");
+    Assert(system.PowerRestored && system.PriorityRestored, "Power plan or game priority was not restored.");
+    Assert(ended.Failures == 0, "Restore reported failures.");
+}
+
+static Task VerifyGameBoostPolicyAsync()
+{
+    IReadOnlyList<BoostCandidate> candidates = GameBoostPolicy.FindAppCandidates(
+        [(1, "chrome"), (2, "chrome"), (3, "EasyAntiCheat"), (4, "explorer"), (5, "cod"), (6, "nvcontainer"), (7, "Spotify"), (8, "notepad")],
+        "cod");
+    Assert(candidates.Select(candidate => candidate.Key).SequenceEqual(["chrome", "Spotify"]),
+        "Game Boost offered something outside its curated list, or a protected process.");
+    Assert(candidates.First().ProcessIds.SequenceEqual([1, 2]), "All processes of an app were not grouped.");
+    Assert(!candidates.Single(candidate => candidate.Key == "Spotify").SelectedByDefault, "Music players should stay unticked by default.");
+    Assert(GameBoostPolicy.IsNeverTouched("vgc") && GameBoostPolicy.IsNeverTouched("audiodg") && GameBoostPolicy.IsNeverTouched("lsass"),
+        "Anti-cheat, audio, or system processes are not protected.");
+    Assert(GameBoostPolicy.FindServiceCandidates(name => name == "WSearch").Single().RequiresAdministrator,
+        "Pausing a service must require administrator rights.");
+    return Task.CompletedTask;
+}
+
+static Task VerifyProcessSuspendAsync()
+{
+    using Process stand = Process.Start(new ProcessStartInfo("ping", "-n 30 127.0.0.1")
+    {
+        UseShellExecute = false,
+        CreateNoWindow = true,
+        RedirectStandardOutput = true
+    })!;
+    try
+    {
+        var system = new WindowsBoostSystem();
+        Assert(system.GetProcessStartTicks(stand.Id, stand.ProcessName) is not null, "The process start time could not be read.");
+        Assert(system.GetProcessStartTicks(stand.Id, "someone-else") is null, "A process with a different name was accepted.");
+        Assert(system.Suspend(stand.Id), "The process could not be suspended.");
+        Assert(system.Resume(stand.Id), "The process could not be resumed.");
+    }
+    finally
+    {
+        stand.Kill();
+    }
+
+    return Task.CompletedTask;
+}
+
+static Task VerifyBottleneckThresholdsAsync()
+{
+    static FrameMetrics Metrics(double frameMs, double? cpuBusy, double? gpuBusy) =>
+        new(2000, 1000 / frameMs, 50, frameMs, frameMs * 2, 30, "Displayed frame intervals", gpuBusy, cpuBusy, frameMs);
+
+    Assert(BottleneckAnalysis.From(Metrics(10, null, 9.0))?.Kind == BottleneckKind.GpuLimited,
+        "GPU busy at 90% of the frame time must be GPU-bound.");
+    Assert(BottleneckAnalysis.From(Metrics(10, null, 8.9))?.Kind == BottleneckKind.Inconclusive,
+        "A GPU busy 89% of the frame without CPU data must not be guessed.");
+    BottleneckAnalysis? inferred = BottleneckAnalysis.From(Metrics(10, null, 7.4));
+    Assert(inferred?.Kind == BottleneckKind.CpuLimited && !inferred.HasCpuData,
+        "A GPU clearly waiting (74%) must be CPU-bound even without CPU data.");
+    Assert(inferred!.Summary.Contains("frame cap"), "An inferred CPU verdict must mention that a cap could also explain it.");
+    Assert(BottleneckAnalysis.From(Metrics(10, 8.5, 5))?.Kind == BottleneckKind.CpuLimited,
+        "CPU busy at 85% with an idle GPU must be CPU-bound.");
+    Assert(BottleneckAnalysis.From(Metrics(10, 9.5, 9.5))?.Kind == BottleneckKind.BothLimited,
+        "Both parts near their limit were not identified.");
+    Assert(BottleneckAnalysis.From(Metrics(10, 5, null)) is null, "Missing GPU busy data produced a verdict.");
+    Assert(BottleneckAnalysis.From(Metrics(10, 8.5, 5))!.Tips.Any(tip => tip.Contains("Game Boost")),
+        "CPU-bound advice does not mention closing background apps / Game Boost.");
+    return Task.CompletedTask;
+}
+
+static Task VerifyRamSpeedRuleAsync()
+{
+    Assert(HealthRules.RamSpeed([(6000, 4800), (6000, 4800)]).Status == HealthStatus.Problem,
+        "RAM running at 4800 of a rated 6000 MT/s was not flagged.");
+    HealthCheckItem slow = HealthRules.RamSpeed([(3600, 2133)]);
+    Assert(slow.Fix.Contains("XMP") && slow.Fix.Contains("EXPO"), "The RAM fix does not mention XMP/EXPO.");
+    Assert(HealthRules.RamSpeed([(3200, 3200)]).Status == HealthStatus.Good, "RAM at its rated speed was flagged.");
+    Assert(HealthRules.RamSpeed([(3200, 3150)]).Status == HealthStatus.Good, "A reading within tolerance was flagged.");
+    Assert(HealthRules.RamSpeed([(null, null)]).Status == HealthStatus.Unsupported, "Missing RAM data was not reported as unsupported.");
+    Assert(HealthRules.RamSpeed([]).Status == HealthStatus.Unsupported, "No modules was not reported as unsupported.");
+    return Task.CompletedTask;
+}
+
+static Task VerifyHealthRulesAsync()
+{
+    Assert(HealthRules.RefreshRate(60, 144).Status == HealthStatus.Problem, "A 144 Hz display at 60 Hz was not flagged.");
+    Assert(HealthRules.RefreshRate(144, 144).Status == HealthStatus.Good, "A display at its maximum was flagged.");
+    Assert(HealthRules.RefreshRate(null, 144).Status == HealthStatus.Unsupported, "Unknown refresh rate was guessed.");
+    var today = new DateTime(2026, 11, 1);
+    Assert(HealthRules.DriverAge("GPU", today.AddDays(-200), today).Status == HealthStatus.Warning, "A 200-day-old driver was not flagged.");
+    Assert(HealthRules.DriverAge("GPU", today.AddDays(-30), today).Status == HealthStatus.Good, "A recent driver was flagged.");
+    Assert(HealthRules.DriverAge("GPU", null, today).Status == HealthStatus.Unsupported, "An unknown driver date was guessed.");
+    Assert(HealthRules.PowerMode("Power saver", true, false, false).Status == HealthStatus.Problem, "Power saver was not flagged.");
+    Assert(HealthRules.PowerMode("Balanced", false, true, true).Status == HealthStatus.Warning, "Best power efficiency on battery was not flagged.");
+    Assert(HealthRules.PowerMode("Balanced", false, false, false).Status == HealthStatus.Good, "Balanced on mains power was flagged.");
+    return Task.CompletedTask;
+}
+
+static Task VerifyThermalAssessmentAsync()
+{
+    ThermalSample Sample(double? cpu, double? gpuClock = null, bool? slowdown = null, double? limit = null) =>
+        new(cpu, limit, null, null, gpuClock is null ? null : 70, gpuClock, slowdown);
+
+    ThermalAssessment steady = ThermalAssessment.Evaluate(Enumerable.Repeat(Sample(110, 2700, false, 100), 30).ToArray());
+    Assert(steady.Status == ThermalStatus.NotLimited, "Steady clocks were flagged as throttling.");
+
+    ThermalSample[] dropping = Enumerable.Range(0, 30).Select(index => Sample(index < 10 ? 110 : 80)).ToArray();
+    Assert(ThermalAssessment.Evaluate(dropping).Status == ThermalStatus.PossiblyLimited, "A 27% CPU clock drop was not flagged.");
+
+    ThermalSample[] gpuHot = Enumerable.Range(0, 30).Select(index => Sample(110, 2700, index > 20, 100)).ToArray();
+    Assert(ThermalAssessment.Evaluate(gpuHot).Status == ThermalStatus.PossiblyLimited, "GPU thermal slowdown was not flagged.");
+
+    ThermalSample[] limited = Enumerable.Repeat(Sample(110, null, null, 80), 30).ToArray();
+    Assert(ThermalAssessment.Evaluate(limited).Status == ThermalStatus.PossiblyLimited, "A CPU performance limit was not flagged.");
+
+    ThermalSample[] none = Enumerable.Repeat(new ThermalSample(null, null, null, null, null, null, null), 30).ToArray();
+    Assert(ThermalAssessment.Evaluate(none).Status == ThermalStatus.Unavailable, "Missing thermal data was not reported as unavailable.");
+    return Task.CompletedTask;
+}
+
 static OptimizationContext CreateContext(UserSettings settings, PerformanceMode mode) =>
     new(mode, SystemSnapshot.Empty, [], null, settings);
 
@@ -709,6 +951,70 @@ sealed class CancelableProcessMonitor : IProcessMonitorService
         await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
         return new ProcessCollectionSnapshot(0, []);
     }
+}
+
+sealed class TestRegistryTweak(string keyPath) : RegistryTweak
+{
+    public override string Id => "TEST_REGISTRY_TWEAK";
+    public override string Name => "Verification tweak";
+    public override string Description => "Verification only.";
+    public override string ExpectedBenefit => "None.";
+    public override OptimizationRiskLevel RiskLevel => OptimizationRiskLevel.Safe;
+
+    protected override IReadOnlyList<RegistrySetting> Settings { get; } =
+    [
+        new(RegistryHive.CurrentUser, keyPath, "Existing", RegistryValueKind.DWord, 1),
+        new(RegistryHive.CurrentUser, keyPath, "Added", RegistryValueKind.String, "on"),
+        new(RegistryHive.CurrentUser, keyPath, "Mask", RegistryValueKind.Binary, new byte[] { 9, 9 })
+    ];
+}
+
+sealed class FakeBoostSystem : IBoostSystem
+{
+    public Dictionary<int, (string Name, long StartTicks)> Processes { get; } = [];
+    public HashSet<int> Suspended { get; } = [];
+    public HashSet<int> ResumedIds { get; } = [];
+    public HashSet<string> RunningServices { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public bool PowerRestored { get; private set; }
+    public bool PriorityRestored { get; private set; }
+
+    public long? GetProcessStartTicks(int processId, string name) =>
+        Processes.TryGetValue(processId, out var process) && process.Name == name ? process.StartTicks : null;
+
+    public bool Suspend(int processId) => Suspended.Add(processId);
+
+    public bool Resume(int processId)
+    {
+        ResumedIds.Add(processId);
+        return Suspended.Remove(processId);
+    }
+
+    public bool IsServiceRunning(string name) => RunningServices.Contains(name);
+
+    public void StopService(string name) => RunningServices.Remove(name);
+
+    public void StartService(string name) => RunningServices.Add(name);
+
+    public Task<OptimizationActionResult> RaisePowerPlanAsync(CancellationToken cancellationToken) =>
+        Task.FromResult(Result("POWER", OptimizationResultStatus.Applied, new AppliedOptimizationState("POWER", "old", "new", DateTimeOffset.Now, PerformanceMode.MaximumFps)));
+
+    public Task<OptimizationActionResult> RestorePowerPlanAsync(AppliedOptimizationState state)
+    {
+        PowerRestored = state.PreviousValue == "old";
+        return Task.FromResult(Result("POWER", OptimizationResultStatus.Restored));
+    }
+
+    public Task<OptimizationActionResult> RaiseGamePriorityAsync(int processId, string name, CancellationToken cancellationToken) =>
+        Task.FromResult(Result("PRIORITY", OptimizationResultStatus.Applied, new AppliedOptimizationState("PRIORITY", $"{processId}|{name}|Normal", "High", DateTimeOffset.Now, PerformanceMode.LowLatency)));
+
+    public Task<OptimizationActionResult> RestoreGamePriorityAsync(AppliedOptimizationState state)
+    {
+        PriorityRestored = state.PreviousValue.EndsWith("|Normal", StringComparison.Ordinal);
+        return Task.FromResult(Result("PRIORITY", OptimizationResultStatus.Restored));
+    }
+
+    private static OptimizationActionResult Result(string id, OptimizationResultStatus status, AppliedOptimizationState? state = null) =>
+        new(id, id, OptimizationRiskLevel.Safe, status, id, state);
 }
 
 sealed class RecordingProgress : IProgress<LiveFpsSample>

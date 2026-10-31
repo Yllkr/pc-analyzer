@@ -1,39 +1,44 @@
 # PC Analyzer — game benchmark prototype
 
-Windows 11 gaming-performance analyzer with read-only monitoring and opt-in,
-reversible optimization, built with C#, WPF, and .NET 9.
+Windows 11 gaming-performance analyzer, built with C#, WPF, and .NET 9. It explains
+*why* a PC is slow, offers strong but fully reversible fixes, and proves the gain with
+real before/after frame measurements instead of promising FPS numbers.
 
 ## Features
 
-- Current total CPU usage
-- Used and total physical RAM
-- Running process count
-- Windows architecture and version
-- Persistent performance mode selection
-- Separate selected and applied performance modes
-- Separate Top CPU and Top Memory process views
-- Conservative process classification with protected Windows processes
-- Potential gaming-impact application count
-- Read-only startup application analyzer
-- Cancellable asynchronous scanning that keeps the WPF dispatcher responsive
-- Approved optimization plans with typed results and local logging
-- Four profiles that each do something different (see **Profiles**), all reversible with Restore
-- Desktop-only performance power plan (recognizes custom Ultimate Performance copies and
-  recreates a hidden High performance plan when needed)
-- Windows Game Mode switched on with the previous value saved
-- Above-normal or high CPU priority for the selected game, for that session only
-- Recommendation-only background application assessment
-- CPU/GPU bottleneck verdict with concrete settings advice from each capture
+- **System health check** (read-only, top of the Tweaks tab): RAM running below its rated
+  speed (enable XMP/EXPO), monitor below its maximum refresh rate, GPU driver older than
+  ~6 months, power saver plan or "Best power efficiency" mode, plus HAGS, Game Mode, power
+  plan and Memory Integrity status. Each check is green / yellow / red with a one-line fix,
+  or "Unsupported" when Windows does not expose the data.
+- **Tweaks tab**: cards with what each tweak does, its honest expected benefit, a Safe or
+  Advanced badge, the detected current state, and Apply / Undo, plus **Undo all tweaks**.
+  - Safe: Windows Game Mode, hardware-accelerated GPU scheduling (skipped when the GPU or
+    driver does not support it; restart required), High performance power plan (preferred
+    over Ultimate Performance), visual effects "Adjust for best performance", Xbox Game Bar
+    background recording off, mouse acceleration ("Enhance pointer precision") off.
+  - Advanced: turn off Memory Integrity (VBS/HVCI), disable SysMain and DiagTrack, block
+    Microsoft Store background apps.
+  - A "Myths we don't include" section explains what is deliberately left out.
+- **Game Boost** session mode: pauses the background apps and services you tick (browsers,
+  launchers, updaters, sync clients, Windows Search indexing, Windows Update downloads…),
+  switches to High performance, and raises the game to High priority; everything is put back
+  when the game exits or you end the boost. Optional automatic boost when the chosen game
+  starts. **Boost + Benchmark** captures before and after with PresentMon and shows the real
+  average FPS and 1% low difference.
+- **Bottleneck analysis** for every capture: GPU busy time vs frame time decides GPU-bound or
+  CPU-bound, refined by CPU busy time when PresentMon records it, with concrete settings advice.
+  Missing columns show "Not enough data"; nothing is fabricated.
+- **Thermal throttling warning**: CPU performance counters and (on NVIDIA) nvidia-smi are
+  sampled during each capture; runs with clock drops or reported throttling are marked
+  "Possibly thermal-limited" so a tweak is not wrongly blamed or credited.
+- Current CPU and RAM usage, process count, Windows version, Top CPU and Top Memory process
+  views with conservative classification and protected Windows processes
+- Four performance profiles (see **Profiles**), all reversible with Restore
 - Game-specific 30-second frame capture through an installed PresentMon console executable
-- Optional, user-controlled in-app live FPS and game/system memory counters
-- Per-game dedicated VRAM usage when Windows exposes a usable GPU process counter
-- Saved before/after runs with average FPS, P99-based 1% low, and P99 frametime
-- Multi-run comparisons that average repeated captures and compare the gain against run-to-run spread
-- Scene-change warning when GPU work per frame differs by more than 20% between runs
-- Percentage deltas only when runs belong to the same game, duration, and frame-measurement basis
-- Optional click-through in-game FPS overlay (borderless/windowed games)
-- Searchable game-process picker, capture countdown, clear empty states, and consistent dark navigation
-
+- Saved before/after runs with average FPS, P99-based 1% low, and P99 frametime;
+  multi-run comparisons that compare the gain against run-to-run spread; scene-change warning
+- Optional live FPS, game RAM/VRAM counters, and a click-through in-game FPS overlay
 ## Profiles
 
 | Profile | Power plan | Game Mode | Selected game's CPU priority |
@@ -48,18 +53,33 @@ is picked automatically). Without a selected game the priority step is skipped.
 
 ## Safety
 
-This version does not stop services or user processes, disable security features, or
-perform RAM cleaning. Changes happen only when you press **Apply profile**:
+PC Analyzer now changes registry values and services, but **only when you press a button**,
+and every change is reversible:
 
-- The power plan is switched only on battery-less (desktop) systems. The previous plan
-  is saved; a High performance plan that PCAnalyzer had to create is deleted on Restore.
-- Game Mode is the per-user `HKCU\Software\Microsoft\GameBar\AutoGameModeEnabled`
-  value, the same switch as Settings > Gaming > Game Mode. The previous value is saved.
-- The game's priority is raised to Above normal or High, never Realtime, and resets
-  when the game exits. Games whose anti-cheat blocks this are reported, not forced.
+- **Every previous value is saved exactly** before a change (including "the value did not
+  exist"), in the local settings file, and Undo / Restore puts it back. A value you changed
+  again yourself after applying is left alone.
+- **Advanced tweaks** show a confirmation dialog with the trade-off, then create a Windows
+  **System Restore point** first (Windows skips it if one was made in the last 24 hours, and
+  you are told if System Restore is off).
+- Tweaks that write to `HKLM` or change services need administrator rights. Without them the
+  app offers **Restart as administrator** instead of failing silently.
+- Every apply, undo, restore point, and Game Boost start/end is logged to
+  `%LOCALAPPDATA%\PCAnalyzer\Logs\application.log`.
+- **Game Boost** suspends apps (it never closes them, so nothing is lost) and stops services
+  only from a curated list. It never touches Windows system processes, anti-cheat, audio,
+  GPU drivers, or the game. The session is saved as it changes, so if PC Analyzer or Windows
+  crashes the next launch restores everything; closing the app ends the boost first.
+  Resumed processes are matched by ID *and* start time, so a reused process ID is never
+  touched.
+- Not included on purpose: disabling Windows Defender, disabling Windows Update permanently,
+  "Nagle" / TCPNoDelay tweaks, RAM cleaners, and registry "FPS boost" values.
 
-**Restore** puts back every saved value and leaves alone anything changed outside
-PCAnalyzer. None of these steps need administrator rights.
+Profiles keep their earlier behaviour: the power plan is switched only on battery-less
+(desktop) systems, Game Mode uses the per-user `HKCU\Software\Microsoft\GameBar` value,
+and the game's priority is raised to Above normal or High, never Realtime. **Restore** puts
+back every value PC Analyzer saved, tweaks included.
+
 Capturing frames starts PresentMon for the selected process; canceling stops only that
 capture helper, never the game. Raw CSV captures and history stay under the user's
 local PCAnalyzer application-data folder.
@@ -73,7 +93,6 @@ the foreground window and is hidden during benchmark captures.
 PresentMon helpers use fixed trace-session names (`PCAnalyzerCapture`,
 `PCAnalyzerLive`) and reclaim or close their session after being stopped, so
 killed helpers cannot leak ETW sessions.
-
 ## Requirements
 
 - Windows 11
@@ -131,11 +150,13 @@ dotnet run --project PCAnalyzer/PCAnalyzer.csproj
 PCAnalyzer.Verification/bin/Release/net9.0-windows/PCAnalyzer.Verification.exe
 ```
 
+Diagnostics: `PCAnalyzer.Verification.exe --health` prints the health check for this PC and
+`--thermal-smoke` samples the thermal sources for eight seconds.
+
 ## Next milestone
 
-Add richer GPU utilization telemetry over time (the bottleneck verdict currently uses
-per-capture averages of CPU and GPU busy time).
-
+GPU clock and temperature data for AMD and Intel GPUs (thermal monitoring currently uses
+NVIDIA's nvidia-smi for the GPU side and Windows counters for the CPU).
 ## Branding
 
 The logo is vector XAML in `PCAnalyzer/Assets/Logo.xaml`. After changing it, run
