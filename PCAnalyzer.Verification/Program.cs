@@ -62,7 +62,8 @@ var tests = new (string Name, Func<Task> Run)[]
     ("Launchers and overlays in game folders are not games", VerifyLauncherClassificationAsync),
     ("Every profile does something different", VerifyProfilesDifferAsync),
     ("Game priority boost applies and restores", VerifyGamePriorityAsync),
-    ("First process sample reports real CPU usage", VerifyFirstSampleCpuAsync)
+    ("First process sample reports real CPU usage", VerifyFirstSampleCpuAsync),
+    ("Live FPS follows frame timing quickly", VerifyRollingFpsAsync)
 };
 
 int failures = 0;
@@ -595,6 +596,26 @@ static async Task VerifyFirstSampleCpuAsync()
         busy.Cancel();
         await spin;
     }
+}
+
+static Task VerifyRollingFpsAsync()
+{
+    var counter = new RollingFpsCounter();
+    for (int index = 0; index < 400; index++)
+    {
+        counter.Add(1000 / 160d);
+    }
+
+    Assert(counter.Fps is { } steady && Math.Abs(steady - 160) < 0.5, "A steady 160 FPS stream was not reported as 160.");
+
+    // Half a second after the game drops to 60 FPS the reading must show it.
+    for (int index = 0; index < 32; index++)
+    {
+        counter.Add(1000 / 60d);
+    }
+
+    Assert(counter.Fps is { } dropped && Math.Abs(dropped - 60) < 1, "The reading lagged behind a drop to 60 FPS.");
+    return Task.CompletedTask;
 }
 
 static OptimizationContext CreateContext(UserSettings settings, PerformanceMode mode) =>

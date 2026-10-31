@@ -7,6 +7,32 @@ namespace PCAnalyzer.Benchmarking;
 
 public sealed record LiveFpsSample(double Fps, string Basis, DateTimeOffset ReceivedAt);
 
+/// <summary>
+/// FPS over the last half second of frames, measured from the frames' own intervals.
+/// PresentMon's output reaches us in buffered bursts, so wall-clock arrival times
+/// would make the reading lag and jump.
+/// </summary>
+public sealed class RollingFpsCounter
+{
+    public const double WindowMilliseconds = 500;
+    public static readonly TimeSpan ReportInterval = TimeSpan.FromMilliseconds(250);
+
+    private readonly Queue<double> _intervals = new();
+    private double _windowSum;
+
+    public double? Fps => _windowSum > 0 && _intervals.Count >= 3 ? _intervals.Count * 1000 / _windowSum : null;
+
+    public void Add(double milliseconds)
+    {
+        _intervals.Enqueue(milliseconds);
+        _windowSum += milliseconds;
+        while (_intervals.Count > 1 && _windowSum - _intervals.Peek() >= WindowMilliseconds)
+        {
+            _windowSum -= _intervals.Dequeue();
+        }
+    }
+}
+
 /// <summary>Streams per-frame timings from a PresentMon process owned by PCAnalyzer.</summary>
 public sealed class LiveFpsMonitorService
 {
@@ -72,7 +98,7 @@ public sealed class LiveFpsMonitorService
             int processIndex = -1;
             int intervalIndex = -1;
             string basis = string.Empty;
-            var intervals = new Queue<(DateTimeOffset At, double Milliseconds)>();
+            var counter = new RollingFpsCounter();
             DateTimeOffset lastReport = DateTimeOffset.MinValue;
 
             while (await monitorProcess.StandardOutput.ReadLineAsync(cancellationToken)
@@ -88,23 +114,20 @@ public sealed class LiveFpsMonitorService
                         continue;
                     }
 
-                    intervalIndex = PresentMonCsvReader.FindColumn(headers, "DisplayedTime");
-                    if (intervalIndex < 0)
-                    {
-                        intervalIndex = PresentMonCsvReader.FindColumn(headers, "MsBetweenDisplayChange");
-                    }
-
-                    basis = "Displayed frames";
-                    if (intervalIndex < 0)
-                    {
-                        intervalIndex = PresentMonCsvReader.FindColumn(headers, "MsBetweenPresents");
-                        basis = "Presented frames";
-                    }
-
+                    // Present-to-present intervals, like RTSS and driver overlays. Displayed-frame
+                    // intervals skip dropped frames and quantize to refresh, which made the live
+                    // number jumpy; benchmarks still use displayed frames.
+                    intervalIndex = PresentMonCsvReader.FindColumn(headers, "MsBetweenPresents");
+                    basis = "Presented frames";
                     if (intervalIndex < 0)
                     {
                         intervalIndex = PresentMonCsvReader.FindColumn(headers, "FrameTime");
-                        basis = "CPU frames";
+                    }
+
+                    if (intervalIndex < 0)
+                    {
+                        intervalIndex = PresentMonCsvReader.FindColumn(headers, "DisplayedTime");
+                        basis = "Displayed frames";
                     }
 
                     if (intervalIndex < 0)
@@ -123,17 +146,11 @@ public sealed class LiveFpsMonitorService
                     continue;
                 }
 
+                counter.Add(milliseconds);
                 DateTimeOffset now = DateTimeOffset.UtcNow;
-                intervals.Enqueue((now, milliseconds));
-                while (intervals.Count > 0 && now - intervals.Peek().At > TimeSpan.FromSeconds(2))
+                if (counter.Fps is { } fps && now - lastReport >= RollingFpsCounter.ReportInterval)
                 {
-                    intervals.Dequeue();
-                }
-
-                if (intervals.Count >= 10 && now - lastReport >= TimeSpan.FromSeconds(1))
-                {
-                    double averageInterval = intervals.Average(item => item.Milliseconds);
-                    progress.Report(new LiveFpsSample(1000 / averageInterval, basis, now));
+                    progress.Report(new LiveFpsSample(fps, basis, now));
                     lastReport = now;
                 }
             }
