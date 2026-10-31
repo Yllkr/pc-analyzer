@@ -157,6 +157,13 @@ Diagnostics: `PCAnalyzer.Verification.exe --health` prints the health check for 
 
 GPU clock and temperature data for AMD and Intel GPUs (thermal monitoring currently uses
 NVIDIA's nvidia-smi for the GPU side and Windows counters for the CPU).
+## Releases and updates
+
+Installed copies check the public `Yllkr/pc-analyzer-releases` repository for a newer
+`PCAnalyzer.exe` on start (and from **Check for updates**), then download, verify, and swap it
+in place. To ship a new version, run
+`powershell -File Tools/publish-release.ps1 -Version 1.2.0 -Notes "What changed"`.
+
 ## Branding
 
 The logo is vector XAML in `PCAnalyzer/Assets/Logo.xaml`. After changing it, run
