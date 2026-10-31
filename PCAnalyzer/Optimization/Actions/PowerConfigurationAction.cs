@@ -2,11 +2,13 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
+using PCAnalyzer.Health;
 using PCAnalyzer.Models;
+using PCAnalyzer.Optimization.Tweaks;
 
 namespace PCAnalyzer.Optimization.Actions;
 
-public sealed partial class PowerConfigurationAction : IOptimizationAction
+public sealed partial class PowerConfigurationAction : ITweak
 {
     public const string ActionId = "POWER_CONFIGURATION";
 
@@ -21,12 +23,36 @@ public sealed partial class PowerConfigurationAction : IOptimizationAction
 
     public string Id => ActionId;
 
-    public string Name => "Power configuration";
+    public string Name => "High performance power plan";
 
     public string Description =>
-        "Uses an existing Windows performance power scheme on desktop systems and remembers the original scheme.";
+        "Switches a desktop PC to the High performance power plan and remembers the original plan.";
+
+    public string ExpectedBenefit =>
+        "Keeps CPU clocks up between frames, which can steady frame times in CPU-bound games. Uses more power at idle. High performance is used instead of Ultimate Performance, which can cause extra heat on modern CPUs for no gain.";
+
+    public string TradeOff => string.Empty;
+
+    public bool RequiresAdministrator => false;
+
+    public bool RequiresRestart => false;
 
     public OptimizationRiskLevel RiskLevel => OptimizationRiskLevel.Safe;
+
+    public Task<TweakState> DetectAsync(CancellationToken cancellationToken)
+    {
+        PowerStatus power = PowerStatusProbe.Read();
+        if (power.HasBattery)
+        {
+            return Task.FromResult(TweakState.Unsupported(
+                $"{power.PlanName} plan. Laptops keep their plan; use Settings > System > Power > Power mode instead."));
+        }
+
+        bool performance = power.ActiveScheme is { } scheme
+            && (scheme == HighPerformanceScheme || scheme == UltimatePerformanceScheme
+                || power.PlanName.Contains("performance", StringComparison.OrdinalIgnoreCase));
+        return Task.FromResult(new TweakState(true, performance, $"{power.PlanName} plan"));
+    }
 
     public bool IsPersistent => true;
 
@@ -103,9 +129,14 @@ public sealed partial class PowerConfigurationAction : IOptimizationAction
                 "A performance-oriented Windows power scheme is already active.");
         }
 
-        Guid? targetScheme = schemes.ContainsKey(HighPerformanceScheme)
-            ? HighPerformanceScheme
-            : schemes.Keys.Where(scheme => IsPerformanceScheme(scheme, schemes)).Cast<Guid?>().FirstOrDefault();
+        // High performance is preferred over Ultimate Performance, which disables idle states
+        // and can cause thermal throttling on modern CPUs.
+        Guid? targetScheme = schemes.Keys
+            .Where(scheme => scheme == HighPerformanceScheme
+                || (scheme != UltimatePerformanceScheme
+                    && schemes[scheme].Contains("High performance", StringComparison.OrdinalIgnoreCase)))
+            .Cast<Guid?>()
+            .FirstOrDefault();
         bool created = false;
 
         if (targetScheme is null)
@@ -114,15 +145,21 @@ public sealed partial class PowerConfigurationAction : IOptimizationAction
             PowerCfgResult duplicate = await RunPowerCfgAsync(
                 ["/duplicatescheme", HighPerformanceScheme.ToString("D")],
                 cancellationToken).ConfigureAwait(false);
-            if (!duplicate.Succeeded || !TryReadFirstGuid(duplicate.Output, out Guid duplicated))
+            if (duplicate.Succeeded && TryReadFirstGuid(duplicate.Output, out Guid duplicated))
             {
-                return Result(
-                    OptimizationResultStatus.Unsupported,
-                    "No High performance or Ultimate Performance plan is available and Windows would not create one; nothing was changed.");
+                targetScheme = duplicated;
+                created = true;
             }
-
-            targetScheme = duplicated;
-            created = true;
+            else
+            {
+                targetScheme = schemes.Keys.Where(scheme => IsPerformanceScheme(scheme, schemes)).Cast<Guid?>().FirstOrDefault();
+                if (targetScheme is null)
+                {
+                    return Result(
+                        OptimizationResultStatus.Unsupported,
+                        "No High performance plan is available and Windows would not create one; nothing was changed.");
+                }
+            }
         }
 
         cancellationToken.ThrowIfCancellationRequested();

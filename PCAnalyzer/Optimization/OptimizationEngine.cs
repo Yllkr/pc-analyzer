@@ -38,56 +38,10 @@ public sealed class OptimizationEngine(
         foreach (IOptimizationAction action in plan.Actions)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            await logger.LogAsync("INFO", "action_attempted", $"Action={action.Id}", cancellationToken)
+            OptimizationActionResult result = await ExecuteActionAsync(action, context, cancellationToken)
                 .ConfigureAwait(false);
-
-            OptimizationActionResult result;
-            try
-            {
-                OptimizationAvailability availability = await action
-                    .CanApplyAsync(context, cancellationToken)
-                    .ConfigureAwait(false);
-                result = availability.CanApply
-                    ? await action.ApplyAsync(context, cancellationToken).ConfigureAwait(false)
-                    : new OptimizationActionResult(
-                        action.Id,
-                        action.Name,
-                        action.RiskLevel,
-                        availability.UnavailableStatus,
-                        availability.Message);
-
-                if (result.Status == OptimizationResultStatus.Applied && result.AppliedState is not null)
-                {
-                    result = await PersistAppliedStateAsync(action, context, result, cancellationToken)
-                        .ConfigureAwait(false);
-                }
-                else if (result.Status == OptimizationResultStatus.Restored)
-                {
-                    result = PersistClearedState(context, result);
-                }
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (Exception exception)
-            {
-                result = new OptimizationActionResult(
-                    action.Id,
-                    action.Name,
-                    action.RiskLevel,
-                    OptimizationResultStatus.Failed,
-                    $"The action failed safely: {exception.Message}");
-            }
-
             results.Add(result);
             progress?.Report(result);
-            await logger.LogAsync(
-                    result.IsFailure ? "ERROR" : "INFO",
-                    "action_result",
-                    $"Action={action.Id};Status={result.Status}",
-                    CancellationToken.None)
-                .ConfigureAwait(false);
         }
 
         bool succeeded = results.All(result => !result.IsFailure);
@@ -119,19 +73,95 @@ public sealed class OptimizationEngine(
         return Complete(plan, context, results, succeeded, startedAt);
     }
 
-    public async Task<IReadOnlyList<OptimizationActionResult>> RestoreAllAsync(
+    /// <summary>
+    /// Applies one action outside a profile (a tweak card), persisting its rollback state
+    /// exactly like a profile apply does. The applied-profile label is not changed.
+    /// </summary>
+    public Task<OptimizationActionResult> ApplyActionAsync(
+        IOptimizationAction action,
         OptimizationContext context,
+        CancellationToken cancellationToken) =>
+        ExecuteActionAsync(action, context, cancellationToken);
+
+    private async Task<OptimizationActionResult> ExecuteActionAsync(
+        IOptimizationAction action,
+        OptimizationContext context,
+        CancellationToken cancellationToken)
+    {
+        await logger.LogAsync("INFO", "action_attempted", $"Action={action.Id}", cancellationToken)
+            .ConfigureAwait(false);
+
+        OptimizationActionResult result;
+        try
+        {
+            OptimizationAvailability availability = await action
+                .CanApplyAsync(context, cancellationToken)
+                .ConfigureAwait(false);
+            result = availability.CanApply
+                ? await action.ApplyAsync(context, cancellationToken).ConfigureAwait(false)
+                : new OptimizationActionResult(
+                    action.Id,
+                    action.Name,
+                    action.RiskLevel,
+                    availability.UnavailableStatus,
+                    availability.Message);
+
+            if (result.Status == OptimizationResultStatus.Applied && result.AppliedState is not null)
+            {
+                result = await PersistAppliedStateAsync(action, context, result, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            else if (result.Status == OptimizationResultStatus.Restored)
+            {
+                result = PersistClearedState(context, result);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            result = new OptimizationActionResult(
+                action.Id,
+                action.Name,
+                action.RiskLevel,
+                OptimizationResultStatus.Failed,
+                $"The action failed safely: {exception.Message}");
+        }
+
+        await logger.LogAsync(
+                result.IsFailure ? "ERROR" : "INFO",
+                "action_result",
+                $"Action={action.Id};Status={result.Status}",
+                CancellationToken.None)
+            .ConfigureAwait(false);
+        return result;
+    }
+
+    public Task<IReadOnlyList<OptimizationActionResult>> RestoreAllAsync(
+        OptimizationContext context,
+        IProgress<OptimizationActionResult>? progress,
+        CancellationToken cancellationToken) =>
+        RestoreAsync(context, _ => true, progress, cancellationToken);
+
+    /// <summary>
+    /// Restores only the saved states selected by <paramref name="include"/>, newest first.
+    /// The profile label returns to Balanced once no saved state remains at all.
+    /// </summary>
+    public async Task<IReadOnlyList<OptimizationActionResult>> RestoreAsync(
+        OptimizationContext context,
+        Func<AppliedOptimizationState, bool> include,
         IProgress<OptimizationActionResult>? progress,
         CancellationToken cancellationToken)
     {
         var results = new List<OptimizationActionResult>();
-        await logger.LogAsync("INFO", "restore_started", $"States={context.Settings.AppliedOptimizationStates.Count}", cancellationToken)
-            .ConfigureAwait(false);
-
         AppliedOptimizationState[] states = context.Settings.AppliedOptimizationStates
-            .AsEnumerable()
+            .Where(include)
             .Reverse()
             .ToArray();
+        await logger.LogAsync("INFO", "restore_started", $"States={states.Length}", cancellationToken)
+            .ConfigureAwait(false);
         foreach (AppliedOptimizationState state in states)
         {
             cancellationToken.ThrowIfCancellationRequested();

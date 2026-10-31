@@ -8,6 +8,7 @@ using PCAnalyzer.Benchmarking;
 using PCAnalyzer.Health;
 using PCAnalyzer.Models;
 using PCAnalyzer.Optimization;
+using PCAnalyzer.Optimization.Tweaks;
 using PCAnalyzer.Services;
 
 namespace PCAnalyzer.ViewModels;
@@ -20,6 +21,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private readonly IGameDetectionService _gameDetectionService;
     private readonly PerformanceProfileProvider _profileProvider;
     private readonly OptimizationEngine _optimizationEngine;
+    private readonly OptimizationActionLibrary _actionLibrary;
+    private readonly IDialogService _dialogs = new MessageBoxDialogService();
+    private readonly AsyncCommand _undoAllTweaksCommand;
     private readonly UserSettings _settings;
     private readonly DispatcherTimer _refreshTimer;
     private readonly DispatcherTimer _captureProgressTimer;
@@ -53,6 +57,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private IReadOnlyList<OptimizationActionResult> _optimizationResults = [];
     private IReadOnlyList<HealthCheckItem> _healthChecks = [];
     private string _healthStatus = "Checking your PC…";
+    private string _tweakStatus = "Each tweak saves the exact previous value, so Undo puts it back.";
+    private bool _isTweaking;
     private IReadOnlyList<ProcessInfo> _captureTargets = [];
     private IReadOnlyList<ProcessInfo> _eligibleCaptureTargets = [];
     private ProcessInfo? _selectedCaptureTarget;
@@ -102,9 +108,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _scanService = new ScanService(processMonitorService, systemMonitorService);
         _gameDetectionService = new GameDetectionService();
 
-        var actionLibrary = new OptimizationActionLibrary();
-        _profileProvider = new PerformanceProfileProvider(actionLibrary);
-        _optimizationEngine = new OptimizationEngine(_settingsService, _logger, actionLibrary);
+        _actionLibrary = new OptimizationActionLibrary();
+        _profileProvider = new PerformanceProfileProvider(_actionLibrary);
+        _optimizationEngine = new OptimizationEngine(_settingsService, _logger, _actionLibrary);
+        TweakCards = _actionLibrary.Tweaks
+            .Select(tweak => new TweakCardViewModel(tweak, ApplyTweakAsync, UndoTweakAsync, () => IsBusy))
+            .ToArray();
 
         _settings = _settingsService.Load();
         _selectedPerformanceMode = _settings.SelectedPerformanceMode;
@@ -166,6 +175,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             () => _captureCancellation?.Cancel(), () => IsCapturing);
         NewComparisonCommand = new DelegateCommand(StartNewComparison, () => !IsCapturing);
         _refreshHealthCommand = new AsyncCommand(RefreshHealthAsync);
+        _undoAllTweaksCommand = new AsyncCommand(UndoAllTweaksAsync, () => !IsBusy && HasSavedTweaks);
+        RestartAsAdministratorCommand = new DelegateCommand(RestartAsAdministrator);
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -187,6 +198,30 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public ICommand NewComparisonCommand { get; }
 
     public ICommand RefreshHealthCommand => _refreshHealthCommand;
+
+    public ICommand UndoAllTweaksCommand => _undoAllTweaksCommand;
+
+    public ICommand RestartAsAdministratorCommand { get; }
+
+    public IReadOnlyList<TweakCardViewModel> TweakCards { get; }
+
+    public IReadOnlyList<TweakCardViewModel> SafeTweakCards => TweakCards.Where(card => !card.IsAdvanced).ToArray();
+
+    public IReadOnlyList<TweakCardViewModel> AdvancedTweakCards => TweakCards.Where(card => card.IsAdvanced).ToArray();
+
+    public bool IsElevated { get; } = Elevation.IsElevated;
+
+    public bool ShowElevationBanner => !IsElevated;
+
+    public string TweakStatus
+    {
+        get => _tweakStatus;
+        private set => SetField(ref _tweakStatus, value);
+    }
+
+    private bool HasSavedTweaks => _settings.AppliedOptimizationStates.Any(IsTweakState);
+
+    private bool IsBusy => IsScanning || IsApplying || IsRestoring || IsCapturing || _isTweaking;
 
     public IReadOnlyList<HealthCheckItem> HealthChecks
     {
@@ -432,6 +467,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public bool CanEditCaptureSelection => !IsCapturing;
 
     public string ActivityDisplay => IsCapturing ? "CAPTURING"
+        : _isTweaking ? "TWEAKING"
         : IsApplying ? "APPLYING"
         : IsRestoring ? "RESTORING"
         : IsScanning ? "SCANNING"
@@ -587,7 +623,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
     }
 
-    public bool IsModeSelectionEnabled => !IsApplying && !IsRestoring && !IsCapturing;
+    public bool IsModeSelectionEnabled => !IsApplying && !IsRestoring && !IsCapturing && !_isTweaking;
 
     public string RefreshButtonText => IsScanning ? "Restart scan" : "Refresh scan";
 
@@ -600,6 +636,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
         _isStarted = true;
         _ = RefreshHealthAsync();
+        _ = RefreshTweakStatesAsync();
         await RequestScanAsync();
         _refreshTimer.Start();
         RefreshLiveMonitoring();
@@ -799,6 +836,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             IsApplying = false;
             OnPropertyChanged(nameof(ModeSelectionStatus));
             UpdateCommandStates();
+            _ = RefreshTweakStatesAsync();
         }
     }
 
@@ -858,6 +896,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             IsRestoring = false;
             UpdateCommandStates();
+            _ = RefreshTweakStatesAsync();
         }
     }
 
@@ -880,6 +919,177 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             HealthStatus = "The health check could not complete.";
             await _logger.LogAsync("ERROR", "health_check_failed", exception.GetType().Name);
+        }
+    }
+
+    private bool IsTweakState(AppliedOptimizationState state) =>
+        TweakCards.Any(card => string.Equals(card.Tweak.Id, state.ActionId, StringComparison.Ordinal));
+
+    private async Task RefreshTweakStatesAsync()
+    {
+        foreach (TweakCardViewModel card in TweakCards)
+        {
+            try
+            {
+                card.State = await card.Tweak.DetectAsync(_lifetimeCancellation.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception exception)
+            {
+                card.State = TweakState.Unsupported("Unsupported: the current state could not be read.");
+                await _logger.LogAsync("ERROR", "tweak_detect_failed", $"Tweak={card.Tweak.Id};{exception.GetType().Name}");
+            }
+
+            card.HasSavedState = _settings.AppliedOptimizationStates.Any(state =>
+                string.Equals(state.ActionId, card.Tweak.Id, StringComparison.Ordinal));
+        }
+
+        _undoAllTweaksCommand.NotifyCanExecuteChanged();
+    }
+
+    private OptimizationContext CreateTweakContext() =>
+        new(
+            // The power-plan tweak reuses the profile action, which switches plans for performance profiles.
+            PerformanceMode.MaximumFps,
+            SystemSnapshot,
+            _allProcesses,
+            SelectedGame(),
+            _settings);
+
+    private async Task ApplyTweakAsync(TweakCardViewModel card)
+    {
+        ITweak tweak = card.Tweak;
+        if (tweak.RequiresAdministrator && !IsElevated)
+        {
+            card.LastResult = "Needs administrator rights. Use Restart as administrator above, then apply again.";
+            TweakStatus = $"{tweak.Name} needs administrator rights.";
+            return;
+        }
+
+        if (card.IsAdvanced)
+        {
+            string confirmation =
+                $"{tweak.Description}\n\nWhat you may gain: {tweak.ExpectedBenefit}\n\nTrade-off: {tweak.TradeOff}\n\n" +
+                "PC Analyzer will first create a Windows restore point, and Undo puts back the exact previous values.\n\nApply this Advanced tweak?";
+            if (!_dialogs.Confirm($"Advanced tweak: {tweak.Name}", confirmation))
+            {
+                card.LastResult = "Not applied.";
+                return;
+            }
+        }
+
+        SetTweaking(true);
+        try
+        {
+            if (card.IsAdvanced)
+            {
+                TweakStatus = "Creating a Windows restore point…";
+                RestorePointResult restorePoint = await RestorePointService.CreateAsync($"PC Analyzer: before {tweak.Name}");
+                await _logger.LogAsync(restorePoint.Created ? "INFO" : "ERROR", "restore_point", restorePoint.Message);
+                if (!restorePoint.Created
+                    && !_dialogs.Confirm(
+                        "Restore point not created",
+                        $"{restorePoint.Message}\n\nUndo in PC Analyzer still restores the exact previous values. Apply {tweak.Name} anyway?"))
+                {
+                    card.LastResult = "Not applied: no restore point.";
+                    TweakStatus = restorePoint.Message;
+                    return;
+                }
+            }
+
+            TweakStatus = $"Applying {tweak.Name}…";
+            await _logger.LogAsync("INFO", "tweak_apply", $"Tweak={tweak.Id}");
+            OptimizationActionResult result = await _optimizationEngine.ApplyActionAsync(
+                tweak, CreateTweakContext(), _lifetimeCancellation.Token);
+            card.LastResult = result.Message;
+            TweakStatus = $"{tweak.Name}: {result.StatusDisplay}";
+            await _logger.LogAsync(result.IsFailure ? "ERROR" : "INFO", "tweak_apply_result", $"Tweak={tweak.Id};Status={result.Status}");
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception exception)
+        {
+            card.LastResult = $"Failed safely: {exception.Message}";
+            await _logger.LogAsync("ERROR", "tweak_apply_failed", $"Tweak={tweak.Id};{exception.GetType().Name}");
+        }
+        finally
+        {
+            SetTweaking(false);
+            await RefreshTweakStatesAsync();
+        }
+    }
+
+    private Task UndoTweakAsync(TweakCardViewModel card) =>
+        RestoreTweaksAsync(state => string.Equals(state.ActionId, card.Tweak.Id, StringComparison.Ordinal), card.Tweak.Name);
+
+    private Task UndoAllTweaksAsync() => RestoreTweaksAsync(IsTweakState, "all tweaks");
+
+    private async Task RestoreTweaksAsync(Func<AppliedOptimizationState, bool> include, string label)
+    {
+        SetTweaking(true);
+        TweakStatus = $"Undoing {label}…";
+        try
+        {
+            await _logger.LogAsync("INFO", "tweak_undo", $"Target={label}");
+            IReadOnlyList<OptimizationActionResult> results = await _optimizationEngine.RestoreAsync(
+                CreateTweakContext(), include, null, _lifetimeCancellation.Token);
+            foreach (OptimizationActionResult result in results)
+            {
+                if (TweakCards.FirstOrDefault(card => card.Tweak.Id == result.ActionId) is { } card)
+                {
+                    card.LastResult = result.Message;
+                }
+            }
+
+            int failed = results.Count(result => result.IsFailure);
+            TweakStatus = failed == 0
+                ? $"Undid {label}: {results.Count} change(s) restored."
+                : $"{failed} change(s) could not be restored. Their saved values were kept so you can try again.";
+            AppliedPerformanceMode = _settings.AppliedPerformanceMode;
+            await _logger.LogAsync(failed == 0 ? "INFO" : "ERROR", "tweak_undo_result", $"Target={label};Failed={failed}");
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception exception)
+        {
+            TweakStatus = $"Undo failed safely: {exception.Message}";
+            await _logger.LogAsync("ERROR", "tweak_undo_failed", exception.GetType().Name);
+        }
+        finally
+        {
+            SetTweaking(false);
+            await RefreshTweakStatesAsync();
+        }
+    }
+
+    private void SetTweaking(bool value)
+    {
+        _isTweaking = value;
+        OnPropertyChanged(nameof(ActivityDisplay));
+        OnPropertyChanged(nameof(IsModeSelectionEnabled));
+        UpdateCommandStates();
+    }
+
+    private void RestartAsAdministrator()
+    {
+        if (IsBusy)
+        {
+            TweakStatus = "Wait for the current operation to finish, then restart as administrator.";
+            return;
+        }
+
+        if (AdministratorRestart.TryStartElevated())
+        {
+            System.Windows.Application.Current.Shutdown();
+        }
+        else
+        {
+            TweakStatus = "Administrator restart was canceled. Tweaks that need it stay unavailable.";
         }
     }
 
@@ -1307,6 +1517,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _captureAfterCommand.NotifyCanExecuteChanged();
         (CancelCaptureCommand as DelegateCommand)?.RaiseCanExecuteChanged();
         (NewComparisonCommand as DelegateCommand)?.RaiseCanExecuteChanged();
+        _undoAllTweaksCommand?.NotifyCanExecuteChanged();
+        foreach (TweakCardViewModel card in TweakCards ?? [])
+        {
+            card.RefreshCommands();
+        }
     }
 
     private bool SetField<T>(ref T field, T value, [CallerMemberName] string? propertyName = null)

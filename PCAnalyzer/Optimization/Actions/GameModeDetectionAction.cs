@@ -1,5 +1,6 @@
 using System.IO;
 using Microsoft.Win32;
+using PCAnalyzer.Optimization.Tweaks;
 
 namespace PCAnalyzer.Optimization.Actions;
 
@@ -7,7 +8,7 @@ namespace PCAnalyzer.Optimization.Actions;
 /// Turns on Windows Game Mode, the same per-user switch as Settings > Gaming > Game Mode,
 /// and remembers the previous value so Restore can put it back.
 /// </summary>
-public sealed class GameModeDetectionAction : IOptimizationAction
+public sealed class GameModeDetectionAction : ITweak
 {
     public const string ActionId = "WINDOWS_GAME_MODE_DETECTION";
     private const string GameBarKeyPath = @"Software\Microsoft\GameBar";
@@ -20,7 +21,23 @@ public sealed class GameModeDetectionAction : IOptimizationAction
 
     public string Description => "Enables Windows Game Mode (per-user setting) and restores the previous value on request.";
 
+    public string ExpectedBenefit =>
+        "Windows gives the game priority for CPU and GPU time and pauses Windows Update installs and driver installs while you play. Usually small; most helpful on busy PCs.";
+
+    public string TradeOff => string.Empty;
+
+    public bool RequiresAdministrator => false;
+
+    public bool RequiresRestart => false;
+
     public OptimizationRiskLevel RiskLevel => OptimizationRiskLevel.Safe;
+
+    public Task<TweakState> DetectAsync(CancellationToken cancellationToken)
+    {
+        using RegistryKey? key = Registry.CurrentUser.OpenSubKey(GameBarKeyPath);
+        bool off = (ReadDword(key, ValueName) ?? ReadDword(key, "AllowAutoGameMode")) == 0;
+        return Task.FromResult(new TweakState(true, !off, off ? "Off" : "On"));
+    }
 
     public bool IsPersistent => true;
 

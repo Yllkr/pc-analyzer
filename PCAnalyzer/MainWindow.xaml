@@ -2,6 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:PCAnalyzer.Controls"
+        xmlns:system="clr-namespace:System;assembly=mscorlib"
         Title="PC Analyzer"
         Width="1480"
         Height="940"
@@ -619,6 +620,72 @@
             </DataTemplate.Triggers>
         </DataTemplate>
 
+        <!-- Tweak card: what it does, honest benefit, risk badge, detected state, Apply / Undo. -->
+        <DataTemplate x:Key="TweakCardTemplate">
+            <Border Background="#0F1624" BorderBrush="#1E2A40" BorderThickness="1" CornerRadius="12" Padding="14,12" Margin="0,0,10,10">
+                <DockPanel>
+                    <Grid DockPanel.Dock="Top">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="14" TextWrapping="Wrap" />
+                        <Border x:Name="RiskPill" Grid.Column="1" Style="{StaticResource PillStyle}" Background="#14302F" Margin="8,0,0,0" VerticalAlignment="Top">
+                            <TextBlock x:Name="RiskText" Text="{Binding RiskBadge}" FontSize="11" FontWeight="SemiBold" Foreground="#55D6BE" />
+                        </Border>
+                    </Grid>
+                    <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Ellipse x:Name="StateDot" Width="8" Height="8" Fill="#4E5D75" VerticalAlignment="Center" />
+                                <TextBlock Text="{Binding StateDisplay}" Foreground="#C7D2E0" FontSize="12" Margin="7,0,0,0"
+                                           TextWrapping="Wrap" MaxWidth="260" VerticalAlignment="Center" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                <Button Content="Undo" Command="{Binding UndoCommand}" Style="{StaticResource QuietButtonStyle}" Margin="0,0,6,0"
+                                        ToolTip="Put back the exact value saved before Apply." />
+                                <Button Content="Apply" Command="{Binding ApplyCommand}" Style="{StaticResource ApplyButtonStyle}" Padding="16,7" />
+                            </StackPanel>
+                        </Grid>
+                        <TextBlock Text="{Binding LastResult}" Style="{StaticResource HintTextStyle}" Foreground="{StaticResource AccentBrush}" Margin="0,6,0,0" />
+                    </StackPanel>
+                    <StackPanel Margin="0,6,0,0">
+                        <TextBlock Text="{Binding Description}" Foreground="#B4C0D3" TextWrapping="Wrap" FontSize="12.5" />
+                        <TextBlock TextWrapping="Wrap" FontSize="12" Margin="0,6,0,0">
+                            <Run Text="Expected: " Foreground="{StaticResource AccentBrush}" FontWeight="SemiBold" /><Run Text="{Binding ExpectedBenefit, Mode=OneWay}" Foreground="#C7D2E0" />
+                        </TextBlock>
+                        <TextBlock x:Name="TradeOffText" TextWrapping="Wrap" FontSize="12" Margin="0,6,0,0" Visibility="Collapsed">
+                            <Run Text="Trade-off: " Foreground="{StaticResource WarningBrush}" FontWeight="SemiBold" /><Run Text="{Binding TradeOff, Mode=OneWay}" Foreground="#C7D2E0" />
+                        </TextBlock>
+                        <TextBlock Text="{Binding Requirements}" Style="{StaticResource HintTextStyle}" Margin="0,6,0,0" />
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsAdvanced}" Value="True">
+                    <Setter TargetName="RiskPill" Property="Background" Value="#3A2F14" />
+                    <Setter TargetName="RiskText" Property="Foreground" Value="#F5C451" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding HasTradeOff}" Value="True">
+                    <Setter TargetName="TradeOffText" Property="Visibility" Value="Visible" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsApplied}" Value="True">
+                    <Setter TargetName="StateDot" Property="Fill" Value="#55D6BE" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsSupported}" Value="False">
+                    <Setter TargetName="StateDot" Property="Fill" Value="#F26D6D" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <ItemsPanelTemplate x:Key="TwoColumnPanel">
+            <UniformGrid Columns="2" />
+        </ItemsPanelTemplate>
+
         <Style TargetType="Expander">
             <Setter Property="Foreground" Value="{StaticResource MutedTextBrush}" />
         </Style>
@@ -702,7 +769,7 @@
                                     </StackPanel>
                                     <TextBlock Text="{Binding StatusMessage}" Foreground="#B4C0D3" FontSize="11.5"
                                                TextWrapping="Wrap" Margin="0,6,0,0" MaxHeight="48" TextTrimming="CharacterEllipsis" />
-                                    <TextBlock Text="Only Apply and Restore change system settings."
+                                    <TextBlock Text="Only Apply, Restore, tweaks, and Game Boost change system settings."
                                                Style="{StaticResource HintTextStyle}" FontSize="10.5" Margin="0,8,0,0" />
                                 </StackPanel>
                             </Border>
@@ -961,7 +1028,80 @@
                             </StackPanel>
                         </Border>
 
-                        <!--TWEAKS-->
+                        <Border Background="#2A2412" BorderBrush="#5C4A1C" BorderThickness="1" CornerRadius="12" Padding="16,12" Margin="6,0,6,10"
+                                Visibility="{Binding ShowElevationBanner, Converter={StaticResource BoolToVisibilityConverter}}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="PC Analyzer is not running as administrator" FontWeight="SemiBold" Foreground="{StaticResource WarningBrush}" />
+                                    <TextBlock Text="Tweaks marked &quot;Needs administrator&quot;, restore points, and Game Boost service pausing need it. Everything else works now."
+                                               Style="{StaticResource HintTextStyle}" Foreground="#D9C79A" Margin="0,3,0,0" />
+                                </StackPanel>
+                                <Button Grid.Column="1" Content="Restart as administrator" Command="{Binding RestartAsAdministratorCommand}"
+                                        Margin="12,0,0,0" VerticalAlignment="Center" />
+                            </Grid>
+                        </Border>
+
+                        <Border Style="{StaticResource MetricCardStyle}" Margin="0,0,0,10">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <TextBlock Text="Safe tweaks" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,4" />
+                                        <TextBlock Text="Standard Windows settings with no security cost. Each one saves the exact previous value for Undo."
+                                                   Style="{StaticResource HintTextStyle}" FontSize="12" />
+                                        <TextBlock Text="{Binding TweakStatus}" Foreground="{StaticResource AccentBrush}" TextWrapping="Wrap" Margin="0,6,0,0" />
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Content="&#x21BA;  Undo all tweaks" Command="{Binding UndoAllTweaksCommand}"
+                                            VerticalAlignment="Top" ToolTip="Put back every value changed from the Tweaks tab." />
+                                </Grid>
+                                <ItemsControl ItemsSource="{Binding SafeTweakCards}" ItemTemplate="{StaticResource TweakCardTemplate}"
+                                              ItemsPanel="{StaticResource TwoColumnPanel}" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource MetricCardStyle}" Margin="0,0,0,10">
+                            <StackPanel>
+                                <TextBlock Text="Advanced tweaks" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,4" Foreground="{StaticResource WarningBrush}" />
+                                <TextBlock Text="Real gains on some PCs, with a trade-off. You confirm each one, a Windows restore point is created first, and Undo restores the exact previous values."
+                                           Style="{StaticResource HintTextStyle}" FontSize="12" Margin="0,0,0,12" />
+                                <ItemsControl ItemsSource="{Binding AdvancedTweakCards}" ItemTemplate="{StaticResource TweakCardTemplate}"
+                                              ItemsPanel="{StaticResource TwoColumnPanel}" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource MetricCardStyle}" Margin="0,0,0,10">
+                            <StackPanel>
+                                <TextBlock Text="Myths we don't include" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,8" />
+                                <ItemsControl>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid Margin="0,0,0,8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="16" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="&#x2715;" Foreground="{StaticResource DangerBrush}" FontWeight="Bold" />
+                                                <TextBlock Grid.Column="1" Text="{Binding}" TextWrapping="Wrap" Foreground="#C7D2E0" />
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                    <ItemsControl.Items>
+                                        <system:String>Disabling Windows Defender: real-time scanning costs almost nothing while a game runs, and turning it off leaves the PC exposed. Game Mode already defers scans.</system:String>
+                                        <system:String>Disabling Windows Update permanently: you lose security fixes and new GPU/DirectX features. Game Mode and Game Boost pause updates only while you play.</system:String>
+                                        <system:String>"Nagle algorithm" / TCPNoDelay registry tweaks: modern games already disable Nagle on their own sockets, so the registry value changes nothing for them.</system:String>
+                                        <system:String>RAM cleaners: freeing "unused" memory forces Windows to reload it from disk later, causing stutter. Free RAM is wasted RAM; Windows manages it better.</system:String>
+                                        <system:String>Random registry "FPS boost" values (Win32PrioritySeparation, NetworkThrottlingIndex, SystemResponsiveness, GPU priority keys): no measurable gain in controlled tests, and some cause audio or input problems.</system:String>
+                                    </ItemsControl.Items>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
 
                         <Border Style="{StaticResource MetricCardStyle}" Margin="0,0,0,10">
                             <StackPanel>
