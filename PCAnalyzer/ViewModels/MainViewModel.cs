@@ -1421,7 +1421,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         BoostBenchmarkSummary = BenchmarkComparison is { } comparison
             ? $"Average FPS {comparison.Before.AverageFps:F1} → {comparison.After.AverageFps:F1} ({comparison.AverageFpsChangeDisplay}) · " +
               $"1% low {comparison.Before.OnePercentLowFps:F1} → {comparison.After.OnePercentLowFps:F1} ({comparison.OnePercentLowChangeDisplay}). " +
-              $"{comparison.VerdictTitle}: {comparison.VerdictDetail}"
+              $"{comparison.VerdictTitle}: {comparison.VerdictDetail}" +
+              (comparison.Before.PossiblyThermalLimited || comparison.After.PossiblyThermalLimited
+                  ? " Warning: a run was possibly thermal-limited, so this difference may come from heat, not the boost."
+                  : string.Empty)
             : "Both captures finished but they cannot be compared (different frame measurement or duration).";
         await _logger.LogAsync("INFO", "boost_benchmark", BoostBenchmarkSummary);
     }

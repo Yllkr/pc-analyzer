@@ -126,10 +126,13 @@ public sealed class PresentMonCaptureService(PresentMonCsvReader csvReader)
         Task<string> errorTask = captureProcess.StandardError.ReadToEndAsync();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(CaptureSeconds + 30));
+        Task captureExit = captureProcess.WaitForExitAsync(timeout.Token);
+        // Clocks and temperatures are sampled alongside the frames to spot thermal throttling.
+        Task<ThermalAssessment> thermalTask = new ThermalMonitor().MonitorAsync(captureExit, CancellationToken.None);
 
         try
         {
-            await captureProcess.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+            await captureExit.ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -144,6 +147,8 @@ public sealed class PresentMonCaptureService(PresentMonCsvReader csvReader)
             cancellationToken.ThrowIfCancellationRequested();
             throw new TimeoutException("PresentMon did not finish the timed capture.");
         }
+
+        ThermalAssessment thermal = await thermalTask.ConfigureAwait(false);
 
         string output = await outputTask.ConfigureAwait(false);
         string error = await errorTask.ConfigureAwait(false);
@@ -183,7 +188,8 @@ public sealed class PresentMonCaptureService(PresentMonCsvReader csvReader)
             CaptureSeconds,
             appliedProfile,
             metrics,
-            capturePath);
+            capturePath,
+            thermal);
     }
 
     /// <summary>

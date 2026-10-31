@@ -1465,6 +1465,19 @@
                                         <TextBlock Text="{Binding BeforeRuns.P99Display, StringFormat='P99 frametime: {0}'}" Margin="0,4,0,0" />
                                         <TextBlock Text="{Binding BeforeRuns.ProfileDisplay}" Style="{StaticResource HintTextStyle}" Margin="0,10,0,0" />
                                         <TextBlock Text="{Binding BeforeRuns.CapturedAtDisplay}" Style="{StaticResource HintTextStyle}" />
+                                        <TextBlock Text="{Binding BeforeRuns.ThermalDisplay}" TextWrapping="Wrap" FontSize="11.5" Margin="0,8,0,0">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock">
+                                                    <Setter Property="Foreground" Value="{StaticResource MutedTextBrush}" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding BeforeRuns.PossiblyThermalLimited}" Value="True">
+                                                            <Setter Property="Foreground" Value="{StaticResource WarningBrush}" />
+                                                            <Setter Property="FontWeight" Value="SemiBold" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
                                     </StackPanel>
                                 </StackPanel>
                             </Border>
@@ -1500,6 +1513,19 @@
                                         <TextBlock Text="{Binding AfterRuns.P99Display, StringFormat='P99 frametime: {0}'}" Margin="0,4,0,0" />
                                         <TextBlock Text="{Binding AfterRuns.ProfileDisplay}" Style="{StaticResource HintTextStyle}" Margin="0,10,0,0" />
                                         <TextBlock Text="{Binding AfterRuns.CapturedAtDisplay}" Style="{StaticResource HintTextStyle}" />
+                                        <TextBlock Text="{Binding AfterRuns.ThermalDisplay}" TextWrapping="Wrap" FontSize="11.5" Margin="0,8,0,0">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock">
+                                                    <Setter Property="Foreground" Value="{StaticResource MutedTextBrush}" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding AfterRuns.PossiblyThermalLimited}" Value="True">
+                                                            <Setter Property="Foreground" Value="{StaticResource WarningBrush}" />
+                                                            <Setter Property="FontWeight" Value="SemiBold" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
                                     </StackPanel>
                                 </StackPanel>
                             </Border>

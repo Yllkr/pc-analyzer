@@ -41,6 +41,13 @@ if (args.Length == 3
     return 0;
 }
 
+if (args.Length == 1 && args[0] == "--thermal-smoke")
+{
+    ThermalAssessment thermal = await new ThermalMonitor().MonitorAsync(Task.Delay(TimeSpan.FromSeconds(8)), CancellationToken.None);
+    Console.WriteLine(thermal.Display);
+    return 0;
+}
+
 if (args.Length == 1 && args[0] == "--health")
 {
     foreach (HealthCheckItem item in await new SystemHealthService().RunAsync(CancellationToken.None))

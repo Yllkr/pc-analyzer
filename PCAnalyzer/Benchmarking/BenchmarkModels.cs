@@ -34,7 +34,8 @@ public sealed record BenchmarkRun(
     int RequestedSeconds,
     PerformanceMode AppliedProfile,
     FrameMetrics Metrics,
-    string CsvPath)
+    string CsvPath,
+    ThermalAssessment? Thermal = null)
 {
     public string CapturedAtDisplay => CapturedAt.ToLocalTime().ToString("g");
     public string ProfileDisplay => PerformanceModeCatalog.Get(AppliedProfile).DisplayName;
@@ -59,6 +60,22 @@ public sealed record BenchmarkRunSet(IReadOnlyList<BenchmarkRun> Runs)
         : $"{Count} runs · {Runs.Min(run => run.Metrics.AverageFps):F0}–{Runs.Max(run => run.Metrics.AverageFps):F0} FPS range";
     public string ProfileDisplay => string.Join(", ", Runs.Select(run => run.ProfileDisplay).Distinct());
     public string CapturedAtDisplay => $"Latest {Latest.CapturedAtDisplay}";
+
+    public bool PossiblyThermalLimited => Runs.Any(run => run.Thermal?.Status == ThermalStatus.PossiblyLimited);
+
+    /// <summary>The worst thermal finding across the runs, so a throttled run is never hidden by a clean one.</summary>
+    public string ThermalDisplay =>
+        Runs.Where(run => run.Thermal is not null)
+            .OrderBy(run => run.Thermal!.Status switch
+            {
+                ThermalStatus.PossiblyLimited => 0,
+                ThermalStatus.NotLimited => 1,
+                _ => 2
+            })
+            .Select(run => run.Thermal!.Status == ThermalStatus.PossiblyLimited
+                ? $"{run.Thermal.Title} ({run.CapturedAtDisplay}): {run.Thermal.Detail}"
+                : run.Thermal.Title)
+            .FirstOrDefault() ?? "Thermal data unavailable (captured before thermal monitoring)";
 
     public static BenchmarkRunSet? From(IEnumerable<BenchmarkRun> runs)
     {
