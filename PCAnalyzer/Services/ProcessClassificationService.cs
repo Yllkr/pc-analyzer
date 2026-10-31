@@ -52,7 +52,10 @@ public sealed class ProcessClassificationService : IProcessClassificationService
 
     private static readonly HashSet<string> KnownGames = new(StringComparer.OrdinalIgnoreCase)
     {
-        "RobloxPlayerBeta"
+        "RobloxPlayerBeta", "cod", "BlackOps3", "BlackOpsColdWar", "ModernWarfare", "Overwatch",
+        "FortniteClient-Win64-Shipping", "VALORANT-Win64-Shipping", "cs2", "r5apex", "r5apex_dx12",
+        "GTA5", "GTA5_Enhanced", "RDR2", "eldenring", "Cyberpunk2077", "HogwartsLegacy", "League of Legends",
+        "RocketLeague", "FC25", "FC26", "TslGame", "destiny2", "Marvel-Win64-Shipping"
     };
 
     private static readonly HashSet<string> WallpaperUtilities = new(StringComparer.OrdinalIgnoreCase)
@@ -234,7 +237,9 @@ public sealed class ProcessClassificationService : IProcessClassificationService
         return executablePath.Contains("\\steamapps\\common\\", StringComparison.OrdinalIgnoreCase)
             || executablePath.Contains("\\Epic Games\\", StringComparison.OrdinalIgnoreCase)
             || executablePath.Contains("\\XboxGames\\", StringComparison.OrdinalIgnoreCase)
-            || executablePath.Contains("\\GOG Galaxy\\Games\\", StringComparison.OrdinalIgnoreCase);
+            || executablePath.Contains("\\GOG Galaxy\\Games\\", StringComparison.OrdinalIgnoreCase)
+            || executablePath.Contains("\\Call of Duty\\", StringComparison.OrdinalIgnoreCase)
+            || executablePath.Contains("\\Riot Games\\", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string NormalizeName(string name)
