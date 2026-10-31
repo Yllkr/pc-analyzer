@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using System.Windows.Input;
 using System.Windows.Threading;
 using PCAnalyzer.Benchmarking;
+using PCAnalyzer.Health;
 using PCAnalyzer.Models;
 using PCAnalyzer.Optimization;
 using PCAnalyzer.Services;
@@ -37,6 +38,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private readonly BenchmarkHistoryService _benchmarkHistory = new();
     private readonly PresentMonCsvReader _csvReader = new();
     private readonly Dictionary<string, FrameMetrics> _reanalyzedMetrics = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SystemHealthService _healthService = new();
+    private readonly AsyncCommand _refreshHealthCommand;
 
     private CancellationTokenSource? _scanCancellation;
     private Task _scanQueue = Task.CompletedTask;
@@ -48,6 +51,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private IReadOnlyList<ProcessInfo> _topCpuProcesses = [];
     private IReadOnlyList<ProcessInfo> _topMemoryProcesses = [];
     private IReadOnlyList<OptimizationActionResult> _optimizationResults = [];
+    private IReadOnlyList<HealthCheckItem> _healthChecks = [];
+    private string _healthStatus = "Checking your PC…";
     private IReadOnlyList<ProcessInfo> _captureTargets = [];
     private IReadOnlyList<ProcessInfo> _eligibleCaptureTargets = [];
     private ProcessInfo? _selectedCaptureTarget;
@@ -160,6 +165,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         CancelCaptureCommand = new DelegateCommand(
             () => _captureCancellation?.Cancel(), () => IsCapturing);
         NewComparisonCommand = new DelegateCommand(StartNewComparison, () => !IsCapturing);
+        _refreshHealthCommand = new AsyncCommand(RefreshHealthAsync);
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -179,6 +185,20 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public ICommand CancelCaptureCommand { get; }
 
     public ICommand NewComparisonCommand { get; }
+
+    public ICommand RefreshHealthCommand => _refreshHealthCommand;
+
+    public IReadOnlyList<HealthCheckItem> HealthChecks
+    {
+        get => _healthChecks;
+        private set => SetField(ref _healthChecks, value);
+    }
+
+    public string HealthStatus
+    {
+        get => _healthStatus;
+        private set => SetField(ref _healthStatus, value);
+    }
 
     public IReadOnlyList<ProcessInfo> CaptureTargets
     {
@@ -579,6 +599,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
 
         _isStarted = true;
+        _ = RefreshHealthAsync();
         await RequestScanAsync();
         _refreshTimer.Start();
         RefreshLiveMonitoring();
@@ -837,6 +858,28 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             IsRestoring = false;
             UpdateCommandStates();
+        }
+    }
+
+    private async Task RefreshHealthAsync()
+    {
+        HealthStatus = "Checking your PC…";
+        try
+        {
+            HealthChecks = await _healthService.RunAsync(_lifetimeCancellation.Token);
+            int problems = HealthChecks.Count(item => item.Status == Health.HealthStatus.Problem);
+            int warnings = HealthChecks.Count(item => item.Status == Health.HealthStatus.Warning);
+            HealthStatus = problems + warnings == 0
+                ? $"All {HealthChecks.Count} checks look good · {DateTime.Now:t}"
+                : $"{problems} to fix, {warnings} to check · {DateTime.Now:t}";
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception exception)
+        {
+            HealthStatus = "The health check could not complete.";
+            await _logger.LogAsync("ERROR", "health_check_failed", exception.GetType().Name);
         }
     }
 

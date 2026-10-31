@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using PCAnalyzer.Benchmarking;
+using PCAnalyzer.Health;
 using PCAnalyzer.Models;
 using PCAnalyzer.Optimization;
 using PCAnalyzer.Optimization.Actions;
@@ -37,6 +38,18 @@ if (args.Length == 3
     Assert(received.Samples.TryPeek(out LiveFpsSample? sample), "No live FPS samples arrived.");
     long? vramBytes = new GpuMemoryProbe().ReadProcessDedicatedBytes(livePid);
     Console.WriteLine($"Live samples: {received.Samples.Count}; latest: {sample?.Fps:F1} FPS ({sample?.Basis}); game dedicated VRAM: {vramBytes?.ToString() ?? "unavailable"} bytes");
+    return 0;
+}
+
+if (args.Length == 1 && args[0] == "--health")
+{
+    foreach (HealthCheckItem item in await new SystemHealthService().RunAsync(CancellationToken.None))
+    {
+        Console.WriteLine($"[{item.StatusDisplay}] {item.Name}: {item.Finding} -> {item.Fix}");
+    }
+
+    HagsCapability? hags = HagsProbe.Query();
+    Console.WriteLine($"HAGS probe: {hags?.ToString() ?? "unavailable"}");
     return 0;
 }
 

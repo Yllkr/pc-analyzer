@@ -579,6 +579,46 @@
             </DataTemplate.Triggers>
         </DataTemplate>
 
+        <!-- Health check row: coloured dot, name, finding, and one-line fix. -->
+        <DataTemplate x:Key="HealthItemTemplate">
+            <Border Background="#0F1624" BorderBrush="#1E2A40" BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,8,8">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Ellipse x:Name="Dot" Width="10" Height="10" Fill="#55D6BE" VerticalAlignment="Top" Margin="0,5,10,0" />
+                    <StackPanel Grid.Column="1">
+                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding Finding}" Foreground="#C7D2E0" TextWrapping="Wrap" Margin="0,3,0,0" />
+                        <TextBlock Text="{Binding Fix}" Style="{StaticResource HintTextStyle}" Margin="0,3,0,0" />
+                    </StackPanel>
+                    <Border x:Name="Pill" Grid.Column="2" Style="{StaticResource PillStyle}" Background="#14302F"
+                            VerticalAlignment="Top" Margin="8,0,0,0">
+                        <TextBlock x:Name="PillText" Text="{Binding StatusDisplay}" FontSize="11" FontWeight="SemiBold" Foreground="#55D6BE" />
+                    </Border>
+                </Grid>
+            </Border>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Status}" Value="Warning">
+                    <Setter TargetName="Dot" Property="Fill" Value="#F5C451" />
+                    <Setter TargetName="Pill" Property="Background" Value="#3A2F14" />
+                    <Setter TargetName="PillText" Property="Foreground" Value="#F5C451" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Status}" Value="Problem">
+                    <Setter TargetName="Dot" Property="Fill" Value="#F26D6D" />
+                    <Setter TargetName="Pill" Property="Background" Value="#3A1A1F" />
+                    <Setter TargetName="PillText" Property="Foreground" Value="#F26D6D" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Status}" Value="Unsupported">
+                    <Setter TargetName="Dot" Property="Fill" Value="#4E5D75" />
+                    <Setter TargetName="Pill" Property="Background" Value="#1C273B" />
+                    <Setter TargetName="PillText" Property="Foreground" Value="#8B9AB3" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
         <Style TargetType="Expander">
             <Setter Property="Foreground" Value="{StaticResource MutedTextBrush}" />
         </Style>
@@ -893,31 +933,58 @@
                 </Grid>
             </TabItem>
 
-            <TabItem Header="Optimization" Tag="&#xE90F;">
-                <Border Style="{StaticResource MetricCardStyle}" Margin="0,12,0,0">
-                    <DockPanel>
-                        <StackPanel DockPanel.Dock="Top" Margin="0,0,0,14">
-                            <TextBlock Text="Optimization Plan" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,4" />
-                            <TextBlock Text="{Binding OperationStatus}"
-                                       Foreground="{StaticResource MutedTextBrush}"
-                                       TextWrapping="Wrap" />
-                        </StackPanel>
-                        <DataGrid ItemsSource="{Binding OptimizationResults}" RowHeight="NaN" MinRowHeight="38">
-                            <DataGrid.Columns>
-                                <DataGridTextColumn Header="Action" Binding="{Binding ActionName}" Width="1.15*" />
-                                <DataGridTextColumn Header="Risk" Binding="{Binding RiskDisplay}" Width="0.7*" />
-                                <DataGridTemplateColumn Header="Result" Width="0.95*" CellTemplate="{StaticResource ResultPillTemplate}" />
-                                <DataGridTemplateColumn Header="Details" Width="2.8*">
-                                    <DataGridTemplateColumn.CellTemplate>
-                                        <DataTemplate>
-                                            <TextBlock Text="{Binding Message}" TextWrapping="Wrap" Margin="0,6" />
-                                        </DataTemplate>
-                                    </DataGridTemplateColumn.CellTemplate>
-                                </DataGridTemplateColumn>
-                            </DataGrid.Columns>
-                        </DataGrid>
-                    </DockPanel>
-                </Border>
+            <TabItem Header="Tweaks" Tag="&#xE90F;">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,12,0,0">
+                    <StackPanel>
+                        <Border Style="{StaticResource MetricCardStyle}" Margin="0,0,0,10">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <TextBlock Text="System health check" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,4" />
+                                        <TextBlock Text="Read-only. Finds the usual reasons a gaming PC is slower than it should be." Style="{StaticResource HintTextStyle}" FontSize="12" />
+                                        <TextBlock Text="{Binding HealthStatus}" Foreground="{StaticResource AccentBrush}" Margin="0,6,0,0" />
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Content="Check again" Command="{Binding RefreshHealthCommand}"
+                                            Style="{StaticResource QuietButtonStyle}" VerticalAlignment="Top" />
+                                </Grid>
+                                <ItemsControl ItemsSource="{Binding HealthChecks}" ItemTemplate="{StaticResource HealthItemTemplate}">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <UniformGrid Columns="2" />
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
+
+                        <!--TWEAKS-->
+
+                        <Border Style="{StaticResource MetricCardStyle}" Margin="0,0,0,10">
+                            <StackPanel>
+                                <TextBlock Text="Last profile apply" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,4" />
+                                <TextBlock Text="{Binding OperationStatus}" Foreground="{StaticResource MutedTextBrush}" TextWrapping="Wrap" Margin="0,0,0,10" />
+                                <DataGrid ItemsSource="{Binding OptimizationResults}" RowHeight="NaN" MinRowHeight="38" MaxHeight="320">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="Action" Binding="{Binding ActionName}" Width="1.15*" />
+                                        <DataGridTextColumn Header="Risk" Binding="{Binding RiskDisplay}" Width="0.7*" />
+                                        <DataGridTemplateColumn Header="Result" Width="0.95*" CellTemplate="{StaticResource ResultPillTemplate}" />
+                                        <DataGridTemplateColumn Header="Details" Width="2.8*">
+                                            <DataGridTemplateColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Text="{Binding Message}" TextWrapping="Wrap" Margin="0,6" />
+                                                </DataTemplate>
+                                            </DataGridTemplateColumn.CellTemplate>
+                                        </DataGridTemplateColumn>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
             </TabItem>
 
             <TabItem Header="Live Monitor" Tag="&#xEC4A;">
