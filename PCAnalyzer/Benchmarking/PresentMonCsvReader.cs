@@ -39,6 +39,7 @@ public sealed class PresentMonCsvReader
             presentedIndex = FindColumn(headers, "FrameTime");
             cpuFrameTime = presentedIndex >= 0;
         }
+        int cpuBusyIndex = FindColumn(headers, "CPUBusy");
         int gpuBusyIndex = FindColumn(headers, "GPUBusy");
         if (gpuBusyIndex < 0)
         {
@@ -53,6 +54,7 @@ public sealed class PresentMonCsvReader
         var displayedIntervals = new List<double>();
         var presentedIntervals = new List<double>();
         var gpuBusyTimes = new List<double>();
+        var cpuBusyTimes = new List<double>();
 
         while (reader.ReadLine() is { } line)
         {
@@ -66,6 +68,7 @@ public sealed class PresentMonCsvReader
             AddValidInterval(fields, displayedIndex, displayedIntervals);
             AddValidInterval(fields, presentedIndex, presentedIntervals);
             AddValidInterval(fields, gpuBusyIndex, gpuBusyTimes);
+            AddValidInterval(fields, cpuBusyIndex, cpuBusyTimes);
         }
 
         List<double> intervals;
@@ -99,7 +102,9 @@ public sealed class PresentMonCsvReader
             p99Frametime,
             totalMilliseconds / 1000,
             basis,
-            gpuBusyTimes.Count >= MinimumFrames ? gpuBusyTimes.Average() : null);
+            gpuBusyTimes.Count >= MinimumFrames ? gpuBusyTimes.Average() : null,
+            cpuBusyTimes.Count >= MinimumFrames ? cpuBusyTimes.Average() : null,
+            presentedIntervals.Count >= MinimumFrames ? presentedIntervals.Average() : null);
     }
 
     private static void AddValidInterval(string[] fields, int index, ICollection<double> values)

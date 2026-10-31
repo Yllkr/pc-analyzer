@@ -21,7 +21,7 @@ public sealed class ProcessClassificationService : IProcessClassificationService
 
     private static readonly HashSet<string> GameLaunchers = new(StringComparer.OrdinalIgnoreCase)
     {
-        "steam", "steamwebhelper", "EpicGamesLauncher", "Battle.net", "Agent", "RiotClientServices",
+        "steam", "steamwebhelper", "EpicGamesLauncher", "Battle.net", "Battle.net Launcher", "Agent", "RiotClientServices",
         "RiotClientUx", "UbisoftConnect", "upc", "GalaxyClient", "EADesktop", "XboxPcApp", "XboxApp"
     };
 
@@ -104,13 +104,9 @@ public sealed class ProcessClassificationService : IProcessClassificationService
                 true);
         }
 
-        if (KnownGames.Contains(normalizedName) || IsKnownGamePath(executablePath))
+        if (KnownGames.Contains(normalizedName))
         {
-            return new(
-                ProcessCategory.Game,
-                ProcessRecommendation.Keep,
-                "Recognized game process. It is protected from optimization actions.",
-                true);
+            return KnownGame();
         }
 
         if (SelfProcesses.Contains(normalizedName))
@@ -131,13 +127,21 @@ public sealed class ProcessClassificationService : IProcessClassificationService
                 false);
         }
 
-        if (Overlays.Contains(normalizedName))
+        if (Overlays.Contains(normalizedName)
+            || normalizedName.StartsWith("EOSOverlayRenderer", StringComparison.OrdinalIgnoreCase))
         {
             return new(
                 ProcessCategory.Overlay,
                 ProcessRecommendation.PotentialGamingImpact,
                 "Overlay or capture software can affect latency or frame delivery in some games.",
                 false);
+        }
+
+        // Launchers and overlays also live under game library folders, so the path check
+        // only runs after they had a chance to match.
+        if (IsKnownGamePath(executablePath) && !IsGameHelper(normalizedName))
+        {
+            return KnownGame();
         }
 
         if (BackgroundUtilities.Contains(normalizedName))
@@ -182,6 +186,23 @@ public sealed class ProcessClassificationService : IProcessClassificationService
             "Not in the local classification catalog. Review before taking any action.",
             false);
     }
+
+    private static ProcessClassification KnownGame() =>
+        new(
+            ProcessCategory.Game,
+            ProcessRecommendation.Keep,
+            "Recognized game process. It is protected from optimization actions.",
+            true);
+
+    private static readonly string[] GameHelperPrefixes =
+    [
+        "CrashReportClient", "UnrealCEFSubProcess", "EpicWebHelper", "CefSharp", "QtWebEngineProcess",
+        "UnityCrashHandler", "BEService", "EasyAntiCheat", "vc_redist", "dxsetup"
+    ];
+
+    /// <summary>Crash reporters, browser helpers and anti-cheat services shipped inside game folders.</summary>
+    private static bool IsGameHelper(string name) =>
+        GameHelperPrefixes.Any(prefix => name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
 
     private bool IsWindowsPath(string? executablePath)
     {

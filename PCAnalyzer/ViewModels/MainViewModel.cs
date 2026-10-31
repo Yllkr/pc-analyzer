@@ -35,6 +35,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private readonly AsyncCommand _captureAfterCommand;
     private readonly PresentMonCaptureService _captureService = new(new PresentMonCsvReader());
     private readonly BenchmarkHistoryService _benchmarkHistory = new();
+    private readonly PresentMonCsvReader _csvReader = new();
+    private readonly Dictionary<string, FrameMetrics> _reanalyzedMetrics = new(StringComparer.OrdinalIgnoreCase);
 
     private CancellationTokenSource? _scanCancellation;
     private Task _scanQueue = Task.CompletedTask;
@@ -57,6 +59,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private BenchmarkRunSet? _beforeRuns;
     private BenchmarkRunSet? _afterRuns;
     private BenchmarkComparison? _benchmarkComparison;
+    private BottleneckAnalysis? _bottleneck;
+    private string _bottleneckSource = "Capture a run to see whether the CPU or the GPU limits your frame rate.";
     private CancellationTokenSource? _captureCancellation;
     private CancellationTokenSource? _liveCancellation;
     private Task? _liveMonitorTask;
@@ -314,6 +318,17 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         get => _selectedCaptureTarget;
         set
         {
+            if (value is not null
+                && _selectedCaptureTarget is not null
+                && value.Id == _selectedCaptureTarget.Id
+                && string.Equals(value.Name, _selectedCaptureTarget.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                // Same running game with refreshed counters. Restarting the live PresentMon
+                // helper here dropped live FPS whenever any other process started or exited.
+                SetField(ref _selectedCaptureTarget, value);
+                return;
+            }
+
             if (SetField(ref _selectedCaptureTarget, value))
             {
                 OnPropertyChanged(nameof(OverlayTargetProcessId));
@@ -365,6 +380,18 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         get => _benchmarkComparison;
         private set => SetField(ref _benchmarkComparison, value);
+    }
+
+    public BottleneckAnalysis? Bottleneck
+    {
+        get => _bottleneck;
+        private set => SetField(ref _bottleneck, value);
+    }
+
+    public string BottleneckSource
+    {
+        get => _bottleneckSource;
+        private set => SetField(ref _bottleneckSource, value);
     }
 
     public bool IsCapturing
@@ -711,7 +738,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         try
         {
             OptimizationPlan plan = _profileProvider.CreatePlan(targetMode);
-            GameProcessInfo? activeGame = _gameDetectionService.DetectActiveGame(_allProcesses);
+            GameProcessInfo? activeGame = SelectedGame() ?? _gameDetectionService.DetectActiveGame(_allProcesses);
             var context = new OptimizationContext(
                 targetMode,
                 SystemSnapshot,
@@ -781,7 +808,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 AppliedPerformanceMode,
                 SystemSnapshot,
                 _allProcesses,
-                _gameDetectionService.DetectActiveGame(_allProcesses),
+                SelectedGame() ?? _gameDetectionService.DetectActiveGame(_allProcesses),
                 _settings);
             var displayedResults = new List<OptimizationActionResult>();
             var progress = new Progress<OptimizationActionResult>(result =>
@@ -827,6 +854,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
     }
 
+    /// <summary>The game picked in Live Monitor / Benchmark wins over automatic detection.</summary>
+    private GameProcessInfo? SelectedGame() =>
+        SelectedCaptureTarget is { } target
+            ? new GameProcessInfo(target.Id, target.Name, target.CpuUsagePercent, target.WorkingSetBytes)
+            : null;
+
     private void SaveSelectedMode()
     {
         try
@@ -870,6 +903,14 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
         _eligibleCaptureTargets = currentTargets;
         FilterCaptureTargets();
+        if (SelectedCaptureTarget is null && previousId is null && !IsCapturing)
+        {
+            // Pick the running game for the user when one is recognized; they can still change it.
+            SelectedCaptureTarget = CaptureTargets
+                .Where(process => process.Category == ProcessCategory.Game)
+                .MaxBy(process => process.WorkingSetBytes);
+        }
+
         if (previousId is not null && _eligibleCaptureTargets.All(process => process.Id != previousId))
         {
             CaptureStatus = "The selected game stopped. Select a running process and capture again.";
@@ -910,7 +951,54 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 : AfterRuns is null
                     ? "Baseline saved. Apply your chosen profile, then capture an after run in the same spot."
                     : "These runs use different frame measurements or durations. Start a new comparison and capture again.";
+        UpdateBottleneck(runs.MaxBy(run => run.CapturedAt));
         UpdateCommandStates();
+    }
+
+    private void UpdateBottleneck(BenchmarkRun? run)
+    {
+        if (run is null)
+        {
+            Bottleneck = null;
+            BottleneckSource = "Capture a run to see whether the CPU or the GPU limits your frame rate.";
+            return;
+        }
+
+        FrameMetrics metrics = _reanalyzedMetrics.TryGetValue(run.CsvPath, out FrameMetrics? cached)
+            ? cached
+            : run.Metrics;
+        Bottleneck = BottleneckAnalysis.From(metrics);
+        if (Bottleneck is not null)
+        {
+            BottleneckSource = $"Latest capture: {run.Stage.ToString().ToLowerInvariant()} run, {run.ProfileDisplay}, {run.CapturedAtDisplay} · {metrics.AverageFps:F0} FPS average";
+            return;
+        }
+
+        BottleneckSource = "This capture has no CPU/GPU timing data. Capture a new run to see the bottleneck.";
+        if (!_reanalyzedMetrics.ContainsKey(run.CsvPath) && File.Exists(run.CsvPath))
+        {
+            _ = ReanalyzeCaptureAsync(run);
+        }
+    }
+
+    /// <summary>
+    /// Re-reads a capture saved before CPU/GPU timing was recorded. The raw CSV already
+    /// holds those columns, so older runs get a bottleneck verdict without recapturing.
+    /// </summary>
+    private async Task ReanalyzeCaptureAsync(BenchmarkRun run)
+    {
+        BottleneckSource = "Reading CPU/GPU timing from the saved capture…";
+        try
+        {
+            _reanalyzedMetrics[run.CsvPath] = await _csvReader.ReadAsync(run.CsvPath, run.ProcessId, CancellationToken.None);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            // Remember the failure so the capture is not re-read on every refresh.
+            _reanalyzedMetrics[run.CsvPath] = run.Metrics;
+        }
+
+        LoadSelectedComparison();
     }
 
     private void StartNewComparison()

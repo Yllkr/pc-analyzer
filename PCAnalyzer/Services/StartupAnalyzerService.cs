@@ -93,6 +93,14 @@ public sealed class StartupAnalyzerService(IProcessClassificationService classif
             foreach (string filePath in Directory.EnumerateFiles(folderPath))
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                // desktop.ini and other hidden system files are folder metadata, not startup apps.
+                FileAttributes attributes = File.GetAttributes(filePath);
+                if ((attributes & (FileAttributes.Hidden | FileAttributes.System)) != 0
+                    || string.Equals(Path.GetFileName(filePath), "desktop.ini", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
                 string fileName = Path.GetFileName(filePath);
                 string displayName = Path.GetFileNameWithoutExtension(filePath);
                 bool isEnabled = ReadApprovedState(baseKey, fileName, StartupApprovedFolderPath);
@@ -135,7 +143,9 @@ public sealed class StartupAnalyzerService(IProcessClassificationService classif
                 continue;
             }
 
-            return state[0] != 0x03;
+            // Task Manager writes an even first byte (0x02, 0x06) for enabled entries and an
+            // odd one (0x01, 0x03, 0x07) for disabled ones.
+            return (state[0] & 0x01) == 0;
         }
 
         return true;

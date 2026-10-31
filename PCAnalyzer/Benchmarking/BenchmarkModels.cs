@@ -16,7 +16,9 @@ public sealed record FrameMetrics(
     double P99FrametimeMs,
     double MeasuredSeconds,
     string FrameBasis,
-    double? AverageGpuBusyMs = null)
+    double? AverageGpuBusyMs = null,
+    double? AverageCpuBusyMs = null,
+    double? AverageCpuFrameTimeMs = null)
 {
     public string AverageFpsDisplay => $"{AverageFps:F1} FPS";
     public string OnePercentLowDisplay => $"{OnePercentLowFps:F1} FPS";

@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
 using PCAnalyzer.Models;
 
 namespace PCAnalyzer.Services;
@@ -6,7 +8,11 @@ namespace PCAnalyzer.Services;
 public sealed class ProcessMonitorService(IProcessClassificationService classificationService)
     : IProcessMonitorService
 {
+    private const int PrimingDelayMilliseconds = 700;
+    private const uint ProcessQueryLimitedInformation = 0x1000;
+
     private readonly Dictionary<int, TimeSpan> _previousCpuTimes = [];
+    private readonly Dictionary<int, (string Name, string? Path)> _pathCache = [];
     private readonly SemaphoreSlim _sampleGate = new(1, 1);
     private long _previousTimestamp;
 
@@ -15,6 +21,14 @@ public sealed class ProcessMonitorService(IProcessClassificationService classifi
         await _sampleGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (_previousTimestamp == 0)
+            {
+                // CPU usage is a delta between two samples. Without a baseline the first
+                // scan would report 0% for every process, so take one and wait briefly.
+                await Task.Run(() => SampleCore(cancellationToken), cancellationToken).ConfigureAwait(false);
+                await Task.Delay(PrimingDelayMilliseconds, cancellationToken).ConfigureAwait(false);
+            }
+
             return await Task.Run(
                 () => SampleCore(cancellationToken),
                 cancellationToken).ConfigureAwait(false);
@@ -48,7 +62,7 @@ public sealed class ProcessMonitorService(IProcessClassificationService classifi
                     string name = process.ProcessName;
                     TimeSpan? totalCpuTime = TryGetCpuTime(process);
                     long workingSet = TryGetWorkingSet(process);
-                    string? executablePath = TryGetExecutablePath(process);
+                    string? executablePath = GetCachedExecutablePath(id, name);
 
                     double cpuUsage = totalCpuTime.HasValue
                         ? CalculateCpuUsage(id, totalCpuTime.Value, elapsedSeconds)
@@ -87,6 +101,12 @@ public sealed class ProcessMonitorService(IProcessClassificationService classifi
         cancellationToken.ThrowIfCancellationRequested();
 
         _previousTimestamp = timestamp;
+        var liveIds = results.Select(process => process.Id).ToHashSet();
+        foreach (int exitedId in _pathCache.Keys.Where(processId => !liveIds.Contains(processId)).ToArray())
+        {
+            _pathCache.Remove(exitedId);
+        }
+
         _previousCpuTimes.Clear();
         foreach ((int processId, TimeSpan cpuTime) in currentCpuTimes)
         {
@@ -115,15 +135,40 @@ public sealed class ProcessMonitorService(IProcessClassificationService classifi
             100);
     }
 
-    private static string? TryGetExecutablePath(Process process)
+    private string? GetCachedExecutablePath(int processId, string name)
     {
-        try
+        if (_pathCache.TryGetValue(processId, out (string Name, string? Path) cached)
+            && string.Equals(cached.Name, name, StringComparison.Ordinal))
         {
-            return process.MainModule?.FileName;
+            return cached.Path;
         }
-        catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+
+        string? path = TryGetExecutablePath(processId);
+        _pathCache[processId] = (name, path);
+        return path;
+    }
+
+    /// <summary>
+    /// Reads the image path with limited-query rights, which works for elevated and
+    /// 32-bit processes where Process.MainModule throws, and is far cheaper.
+    /// </summary>
+    private static string? TryGetExecutablePath(int processId)
+    {
+        IntPtr handle = OpenProcess(ProcessQueryLimitedInformation, false, processId);
+        if (handle == IntPtr.Zero)
         {
             return null;
+        }
+
+        try
+        {
+            var buffer = new StringBuilder(1024);
+            int size = buffer.Capacity;
+            return QueryFullProcessImageName(handle, 0, buffer, ref size) ? buffer.ToString(0, size) : null;
+        }
+        finally
+        {
+            CloseHandle(handle);
         }
     }
 
@@ -150,4 +195,15 @@ public sealed class ProcessMonitorService(IProcessClassificationService classifi
             return 0;
         }
     }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint desiredAccess, bool inheritHandle, int processId);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder exeName, ref int size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr handle);
 }

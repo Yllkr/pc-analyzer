@@ -54,7 +54,7 @@ public sealed record ProcessInfo(
 
     public string RecommendationDisplay => Recommendation switch
     {
-        ProcessRecommendation.PotentialGamingImpact => "Potential Gaming Impact",
+        ProcessRecommendation.PotentialGamingImpact => "May affect gaming",
         ProcessRecommendation.SystemCritical => "System Critical",
         _ => Recommendation.ToString()
     };

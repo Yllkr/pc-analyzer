@@ -17,10 +17,10 @@ public static class PerformanceModeCatalog
 {
     public static IReadOnlyList<PerformanceModeOption> All { get; } =
     [
-        new(PerformanceMode.MaximumFps, "Maximum FPS", "Prioritizes peak performance over background convenience."),
-        new(PerformanceMode.StableFps, "Stable FPS", "Prioritizes consistent frametimes and stronger 1% lows."),
-        new(PerformanceMode.Balanced, "Balanced", "Improves gaming readiness without aggressive system changes."),
-        new(PerformanceMode.LowLatency, "Low Latency", "Prioritizes responsive, consistent frame delivery for competitive play.")
+        new(PerformanceMode.MaximumFps, "Maximum FPS", "High performance power plan, Game Mode on, and above-normal CPU priority for the selected game."),
+        new(PerformanceMode.StableFps, "Stable FPS", "Keeps your power plan, turns Game Mode on, and gives the selected game above-normal CPU priority."),
+        new(PerformanceMode.Balanced, "Balanced", "Undoes PCAnalyzer's power-plan and priority changes and keeps Game Mode on."),
+        new(PerformanceMode.LowLatency, "Low Latency", "High performance power plan, Game Mode on, and high CPU priority for the selected game.")
     ];
 
     public static PerformanceModeOption Get(PerformanceMode mode) =>

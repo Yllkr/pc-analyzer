@@ -38,7 +38,7 @@ public sealed partial class PowerConfigurationAction : IOptimizationAction
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (context.Profile != PerformanceMode.MaximumFps)
+        if (!UsesPerformanceScheme(context.Profile))
         {
             return Task.FromResult(OptimizationAvailability.Available);
         }
@@ -69,7 +69,7 @@ public sealed partial class PowerConfigurationAction : IOptimizationAction
         AppliedOptimizationState? managedState = context.Settings.AppliedOptimizationStates
             .LastOrDefault(state => string.Equals(state.ActionId, Id, StringComparison.Ordinal));
 
-        if (context.Profile != PerformanceMode.MaximumFps)
+        if (!UsesPerformanceScheme(context.Profile))
         {
             if (managedState is null)
             {
@@ -88,13 +88,6 @@ public sealed partial class PowerConfigurationAction : IOptimizationAction
             return Result(OptimizationResultStatus.Failed, "Unable to detect the active Windows power scheme.");
         }
 
-        if (currentScheme == HighPerformanceScheme || currentScheme == UltimatePerformanceScheme)
-        {
-            return Result(
-                OptimizationResultStatus.AlreadyOptimized,
-                "A performance-oriented Windows power scheme is already active.");
-        }
-
         PowerCfgResult listResult = await RunPowerCfgAsync(["/list"], cancellationToken)
             .ConfigureAwait(false);
         if (!listResult.Succeeded)
@@ -102,18 +95,34 @@ public sealed partial class PowerConfigurationAction : IOptimizationAction
             return Result(OptimizationResultStatus.Failed, "Unable to enumerate available Windows power schemes.");
         }
 
-        HashSet<Guid> availableSchemes = ReadGuids(listResult.Output);
-        Guid? targetScheme = availableSchemes.Contains(HighPerformanceScheme)
+        Dictionary<Guid, string> schemes = ReadSchemes(listResult.Output);
+        if (IsPerformanceScheme(currentScheme, schemes))
+        {
+            return Result(
+                OptimizationResultStatus.AlreadyOptimized,
+                "A performance-oriented Windows power scheme is already active.");
+        }
+
+        Guid? targetScheme = schemes.ContainsKey(HighPerformanceScheme)
             ? HighPerformanceScheme
-            : availableSchemes.Contains(UltimatePerformanceScheme)
-                ? UltimatePerformanceScheme
-                : null;
+            : schemes.Keys.Where(scheme => IsPerformanceScheme(scheme, schemes)).Cast<Guid?>().FirstOrDefault();
+        bool created = false;
 
         if (targetScheme is null)
         {
-            return Result(
-                OptimizationResultStatus.Unsupported,
-                "No installed High performance or Ultimate Performance scheme is available; nothing was changed.");
+            // Many recent PCs hide High performance. Windows can recreate it from its template.
+            PowerCfgResult duplicate = await RunPowerCfgAsync(
+                ["/duplicatescheme", HighPerformanceScheme.ToString("D")],
+                cancellationToken).ConfigureAwait(false);
+            if (!duplicate.Succeeded || !TryReadFirstGuid(duplicate.Output, out Guid duplicated))
+            {
+                return Result(
+                    OptimizationResultStatus.Unsupported,
+                    "No High performance or Ultimate Performance plan is available and Windows would not create one; nothing was changed.");
+            }
+
+            targetScheme = duplicated;
+            created = true;
         }
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -134,6 +143,12 @@ public sealed partial class PowerConfigurationAction : IOptimizationAction
             await RunPowerCfgAsync(
                 ["/setactive", currentScheme.ToString("D")],
                 CancellationToken.None).ConfigureAwait(false);
+            if (created)
+            {
+                await RunPowerCfgAsync(["/delete", targetScheme.Value.ToString("D")], CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+
             return Result(
                 OptimizationResultStatus.Failed,
                 "The power-scheme change could not be verified and the original scheme was restored.");
@@ -142,13 +157,16 @@ public sealed partial class PowerConfigurationAction : IOptimizationAction
         var state = new AppliedOptimizationState(
             Id,
             currentScheme.ToString("D"),
-            targetScheme.Value.ToString("D"),
+            targetScheme.Value.ToString("D") + (created ? CreatedMarker : string.Empty),
             DateTimeOffset.Now,
             context.Profile);
 
+        string schemeName = schemes.TryGetValue(targetScheme.Value, out string? name) && name.Length > 0
+            ? name
+            : "High performance";
         return Result(
             OptimizationResultStatus.Applied,
-            "An installed performance-oriented power scheme is now active. The previous scheme was saved.",
+            $"The {schemeName} power plan is now active. The previous plan was saved for Restore.",
             state);
     }
 
@@ -157,8 +175,10 @@ public sealed partial class PowerConfigurationAction : IOptimizationAction
         AppliedOptimizationState state,
         CancellationToken cancellationToken)
     {
+        bool created = state.AppliedValue.EndsWith(CreatedMarker, StringComparison.Ordinal);
+        string appliedText = created ? state.AppliedValue[..^CreatedMarker.Length] : state.AppliedValue;
         if (!Guid.TryParse(state.PreviousValue, out Guid previousScheme)
-            || !Guid.TryParse(state.AppliedValue, out Guid appliedScheme))
+            || !Guid.TryParse(appliedText, out Guid appliedScheme))
         {
             return Result(OptimizationResultStatus.Failed, "The saved power-scheme restore state is invalid.");
         }
@@ -197,11 +217,21 @@ public sealed partial class PowerConfigurationAction : IOptimizationAction
 
         PowerCfgResult verificationResult = await RunPowerCfgAsync(["/getactivescheme"], CancellationToken.None)
             .ConfigureAwait(false);
-        return verificationResult.Succeeded
-            && TryReadFirstGuid(verificationResult.Output, out Guid verifiedScheme)
-            && verifiedScheme == previousScheme
-                ? Result(OptimizationResultStatus.Restored, "The original Windows power scheme was restored.")
-                : Result(OptimizationResultStatus.Failed, "The original power scheme could not be verified after restore.");
+        if (!verificationResult.Succeeded
+            || !TryReadFirstGuid(verificationResult.Output, out Guid verifiedScheme)
+            || verifiedScheme != previousScheme)
+        {
+            return Result(OptimizationResultStatus.Failed, "The original power scheme could not be verified after restore.");
+        }
+
+        if (created)
+        {
+            // Remove the plan PCAnalyzer created so Restore leaves no trace.
+            await RunPowerCfgAsync(["/delete", appliedScheme.ToString("D")], CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+
+        return Result(OptimizationResultStatus.Restored, "The original Windows power scheme was restored.");
     }
 
     private OptimizationActionResult Result(
@@ -243,6 +273,38 @@ public sealed partial class PowerConfigurationAction : IOptimizationAction
         cancellationToken.ThrowIfCancellationRequested();
 
         return new PowerCfgResult(process.ExitCode == 0, $"{output}{Environment.NewLine}{error}");
+    }
+
+    private const string CreatedMarker = ";created";
+
+    public static bool UsesPerformanceScheme(PerformanceMode mode) =>
+        mode is PerformanceMode.MaximumFps or PerformanceMode.LowLatency;
+
+    private static bool IsPerformanceScheme(Guid scheme, IReadOnlyDictionary<Guid, string> schemes) =>
+        scheme == HighPerformanceScheme
+        || scheme == UltimatePerformanceScheme
+        // "Unlock Ultimate Performance" creates a copy with a random GUID; recognize it by name.
+        || (schemes.TryGetValue(scheme, out string? name)
+            && (name.Contains("Ultimate Performance", StringComparison.OrdinalIgnoreCase)
+                || name.Contains("High performance", StringComparison.OrdinalIgnoreCase)));
+
+    private static Dictionary<Guid, string> ReadSchemes(string text)
+    {
+        var schemes = new Dictionary<Guid, string>();
+        foreach (string line in text.Split('\n'))
+        {
+            Match guid = GuidPattern().Match(line);
+            if (!guid.Success)
+            {
+                continue;
+            }
+
+            int open = line.IndexOf('(', guid.Index);
+            int close = open >= 0 ? line.IndexOf(')', open) : -1;
+            schemes[Guid.Parse(guid.Value)] = open >= 0 && close > open ? line[(open + 1)..close].Trim() : string.Empty;
+        }
+
+        return schemes;
     }
 
     private static bool IsBatterylessSystem()

@@ -26,7 +26,11 @@ public sealed class PerformanceProfileProvider(OptimizationActionLibrary actionL
                 ]),
             [PerformanceMode.Balanced] = new(
                 "Balanced",
-                [PowerConfigurationAction.ActionId, GameModeDetectionAction.ActionId]),
+                [
+                    PowerConfigurationAction.ActionId,
+                    GameModeDetectionAction.ActionId,
+                    SessionOptimizerReadinessAction.ActionId
+                ]),
             [PerformanceMode.LowLatency] = new(
                 "Low Latency",
                 [

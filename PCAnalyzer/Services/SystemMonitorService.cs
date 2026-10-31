@@ -9,6 +9,12 @@ public sealed class SystemMonitorService : ISystemMonitorService
     private ulong _previousKernel;
     private ulong _previousUser;
 
+    public SystemMonitorService()
+    {
+        // Take the CPU baseline now so the first snapshot reports real usage instead of 0%.
+        ReadCpuUsage();
+    }
+
     public SystemSnapshot Sample(int processCount)
     {
         double cpuUsage = ReadCpuUsage();

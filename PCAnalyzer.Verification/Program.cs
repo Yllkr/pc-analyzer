@@ -57,7 +57,12 @@ var tests = new (string Name, Func<Task> Run)[]
     ("Protected games remain available for read-only capture", VerifyCaptureEligibilityAsync),
     ("Launcher stubs are hidden from the game picker", VerifyLauncherStubExclusionAsync),
     ("GPU work per frame is read from captures", VerifyGpuBusyParsingAsync),
-    ("Multi-run verdicts flag noise and scene changes", VerifyMultiRunVerdictsAsync)
+    ("Multi-run verdicts flag noise and scene changes", VerifyMultiRunVerdictsAsync),
+    ("Bottleneck analysis identifies the limiting part", VerifyBottleneckAnalysisAsync),
+    ("Launchers and overlays in game folders are not games", VerifyLauncherClassificationAsync),
+    ("Every profile does something different", VerifyProfilesDifferAsync),
+    ("Game priority boost applies and restores", VerifyGamePriorityAsync),
+    ("First process sample reports real CPU usage", VerifyFirstSampleCpuAsync)
 };
 
 int failures = 0;
@@ -401,13 +406,17 @@ static async Task VerifyGpuBusyParsingAsync()
     try
     {
         string path = Path.Combine(directory, "gpu.csv");
-        var lines = new List<string> { "Application,ProcessID,FrameTime,GPUBusy,DisplayedTime" };
+        var lines = new List<string> { "Application,ProcessID,FrameTime,CPUBusy,GPUBusy,DisplayedTime" };
         lines.AddRange(Enumerable.Range(0, 60).Select(index =>
-            $"Game.exe,7,10.0,{(index % 2 == 0 ? "4.0" : "6.0")},10.0"));
+            $"Game.exe,7,10.0,9.0,{(index % 2 == 0 ? "4.0" : "6.0")},10.0"));
         await File.WriteAllLinesAsync(path, lines);
         FrameMetrics metrics = await new PresentMonCsvReader().ReadAsync(path, 7, CancellationToken.None);
         Assert(metrics.AverageGpuBusyMs is { } gpu && Math.Abs(gpu - 5.0) < 0.001,
             "Average GPU busy time was not read from the capture.");
+        Assert(metrics.AverageCpuBusyMs is { } cpu && Math.Abs(cpu - 9.0) < 0.001,
+            "Average CPU busy time was not read from the capture.");
+        Assert(metrics.AverageCpuFrameTimeMs is { } frame && Math.Abs(frame - 10.0) < 0.001,
+            "Average CPU frame time was not read from the capture.");
     }
     finally
     {
@@ -454,11 +463,136 @@ static Task VerifyMultiRunVerdictsAsync()
     return Task.CompletedTask;
 }
 
+static Task VerifyBottleneckAnalysisAsync()
+{
+    static FrameMetrics Metrics(double frameMs, double? cpuBusy, double? gpuBusy) =>
+        new(2600, 1000 / frameMs, 20, frameMs, frameMs * 3, 30, "Displayed frame intervals", gpuBusy, cpuBusy, frameMs);
+
+    // The user's Hogwarts Legacy capture: CPU busy 11.3 of 11.5 ms, GPU busy 5.9 ms.
+    BottleneckAnalysis? cpu = BottleneckAnalysis.From(Metrics(11.5, 11.3, 5.9));
+    Assert(cpu?.Kind == BottleneckKind.CpuLimited, "A CPU-bound capture was not identified.");
+    Assert(Math.Abs(cpu!.GpuOnlyFps - 1000 / 5.9) < 0.01, "The GPU-only FPS ceiling is wrong.");
+
+    Assert(BottleneckAnalysis.From(Metrics(10, 3, 9.6))?.Kind == BottleneckKind.GpuLimited,
+        "A GPU-bound capture was not identified.");
+    Assert(BottleneckAnalysis.From(Metrics(10, 9.2, 9.4))?.Kind == BottleneckKind.BothLimited,
+        "A capture limited by both parts was not identified.");
+    Assert(BottleneckAnalysis.From(Metrics(16.7, 6, 7))?.Kind == BottleneckKind.FrameRateCapped,
+        "A V-Sync capped capture was blamed on the CPU or GPU.");
+    Assert(BottleneckAnalysis.From(Metrics(10, null, 5)) is null,
+        "A capture without CPU timing produced a bottleneck verdict.");
+    Assert(cpu.Tips.Count > 0 && cpu.Summary.Contains("CPU"), "The CPU verdict has no explanation.");
+    return Task.CompletedTask;
+}
+
 static OptimizationEngine CreateEngine(UserSettings settings, IOptimizationAction action) =>
     new(
         new InMemorySettingsService(settings),
         new NullLogger(),
         new OptimizationActionLibrary([action]));
+
+static Task VerifyLauncherClassificationAsync()
+{
+    var service = new ProcessClassificationService();
+    ProcessClassification launcher = service.Classify(
+        "EpicGamesLauncher", @"C:\Program Files (x86)\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe");
+    ProcessClassification overlay = service.Classify(
+        "EOSOverlayRenderer-Win64-Shipping", @"C:\Program Files (x86)\Epic Games\Epic Online Services\EOSOverlayRenderer-Win64-Shipping.exe");
+    ProcessClassification crash = service.Classify(
+        "CrashReportClient", @"D:\SteamLibrary\steamapps\common\Game\Engine\CrashReportClient.exe");
+    ProcessClassification game = service.Classify(
+        "HogwartsLegacy", @"D:\SteamLibrary\steamapps\common\Hogwarts Legacy\HogwartsLegacy.exe");
+
+    Assert(launcher.Category == ProcessCategory.GameLauncher, "Epic Games Launcher was classified as a game.");
+    Assert(overlay.Category == ProcessCategory.Overlay, "The Epic overlay was classified as a game.");
+    Assert(crash.Category != ProcessCategory.Game, "A crash reporter in a game folder was classified as a game.");
+    Assert(game.Category == ProcessCategory.Game, "A Steam game was not recognized.");
+    return Task.CompletedTask;
+}
+
+static Task VerifyProfilesDifferAsync()
+{
+    var provider = new PerformanceProfileProvider(new OptimizationActionLibrary());
+    foreach (PerformanceMode mode in Enum.GetValues<PerformanceMode>())
+    {
+        OptimizationPlan plan = provider.CreatePlan(mode);
+        Assert(plan.Actions.Any(action => action.Id == SessionOptimizerReadinessAction.ActionId),
+            $"{mode} cannot set or undo the game priority.");
+    }
+
+    Assert(PowerConfigurationAction.UsesPerformanceScheme(PerformanceMode.MaximumFps)
+        && PowerConfigurationAction.UsesPerformanceScheme(PerformanceMode.LowLatency)
+        && !PowerConfigurationAction.UsesPerformanceScheme(PerformanceMode.StableFps)
+        && !PowerConfigurationAction.UsesPerformanceScheme(PerformanceMode.Balanced),
+        "Power plan selection per profile changed unexpectedly.");
+    Assert(SessionOptimizerReadinessAction.TargetPriority(PerformanceMode.LowLatency) == ProcessPriorityClass.High
+        && SessionOptimizerReadinessAction.TargetPriority(PerformanceMode.MaximumFps) == ProcessPriorityClass.AboveNormal
+        && SessionOptimizerReadinessAction.TargetPriority(PerformanceMode.StableFps) == ProcessPriorityClass.AboveNormal
+        && SessionOptimizerReadinessAction.TargetPriority(PerformanceMode.Balanced) is null,
+        "Game priority per profile changed unexpectedly.");
+    return Task.CompletedTask;
+}
+
+static async Task VerifyGamePriorityAsync()
+{
+    // A harmless child process stands in for the game.
+    using Process stand = Process.Start(new ProcessStartInfo("ping", "-n 30 127.0.0.1")
+    {
+        UseShellExecute = false,
+        CreateNoWindow = true,
+        RedirectStandardOutput = true
+    })!;
+    try
+    {
+        var settings = new UserSettings();
+        var game = new GameProcessInfo(stand.Id, stand.ProcessName, 0, 0);
+        var action = new SessionOptimizerReadinessAction();
+        var context = new OptimizationContext(PerformanceMode.MaximumFps, SystemSnapshot.Empty, [], game, settings);
+
+        OptimizationActionResult applied = await action.ApplyAsync(context, CancellationToken.None);
+        stand.Refresh();
+        Assert(applied.Status == OptimizationResultStatus.Applied && applied.AppliedState is not null,
+            $"The priority boost was not applied: {applied.Message}");
+        Assert(stand.PriorityClass == ProcessPriorityClass.AboveNormal, "The game priority did not change.");
+
+        OptimizationActionResult restored = await action.RestoreAsync(context, applied.AppliedState!, CancellationToken.None);
+        stand.Refresh();
+        Assert(restored.Status == OptimizationResultStatus.Restored, "The priority restore did not report success.");
+        Assert(stand.PriorityClass == ProcessPriorityClass.Normal, "The game priority was not restored.");
+
+        OptimizationActionResult noGame = await action.ApplyAsync(context with { ActiveGame = null }, CancellationToken.None);
+        Assert(noGame.Status == OptimizationResultStatus.Skipped, "Missing game did not skip safely.");
+    }
+    finally
+    {
+        stand.Kill();
+    }
+}
+
+static async Task VerifyFirstSampleCpuAsync()
+{
+    using var busy = new CancellationTokenSource();
+    Task spin = Task.Run(() =>
+    {
+        while (!busy.IsCancellationRequested)
+        {
+        }
+    });
+    try
+    {
+        var monitor = new ProcessMonitorService(new ProcessClassificationService());
+        ProcessCollectionSnapshot snapshot = await monitor.SampleAsync(CancellationToken.None);
+        ProcessInfo self = snapshot.Processes.Single(process => process.Id == Environment.ProcessId);
+        Assert(self.CpuUsagePercent > 0, "The first scan reported 0% CPU for a busy process.");
+        Assert(snapshot.Processes.Any(process => process.Name == "explorer" && process.Category == ProcessCategory.WindowsSystem),
+            "Executable paths were not resolved for classification.");
+    }
+    finally
+    {
+        busy.Cancel();
+        await spin;
+    }
+}
 
 static OptimizationContext CreateContext(UserSettings settings, PerformanceMode mode) =>
     new(mode, SystemSnapshot.Empty, [], null, settings);

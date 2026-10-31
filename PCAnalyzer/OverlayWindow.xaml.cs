@@ -94,6 +94,13 @@ public partial class OverlayWindow : Window
         // or over PC Analyzer itself.
         IntPtr foreground = GetForegroundWindow();
         GetWindowThreadProcessId(foreground, out uint foregroundProcessId);
+        if (foregroundProcessId == _processId && foreground != _gameWindow)
+        {
+            // Some engines render in a window .NET does not report as the main window;
+            // the game's own foreground window is the one to follow.
+            _gameWindow = foreground;
+        }
+
         bool gameInFront = _gameWindow != IntPtr.Zero && foregroundProcessId == _processId;
         if (!gameInFront || !GetWindowRect(_gameWindow, out NativeRect bounds))
         {

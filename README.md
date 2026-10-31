@@ -17,9 +17,13 @@ reversible optimization, built with C#, WPF, and .NET 9.
 - Read-only startup application analyzer
 - Cancellable asynchronous scanning that keeps the WPF dispatcher responsive
 - Approved optimization plans with typed results and local logging
-- Desktop-only performance power-scheme application with captured rollback state
-- Detection-only Windows Game Mode reporting
+- Four profiles that each do something different (see **Profiles**), all reversible with Restore
+- Desktop-only performance power plan (recognizes custom Ultimate Performance copies and
+  recreates a hidden High performance plan when needed)
+- Windows Game Mode switched on with the previous value saved
+- Above-normal or high CPU priority for the selected game, for that session only
 - Recommendation-only background application assessment
+- CPU/GPU bottleneck verdict with concrete settings advice from each capture
 - Game-specific 30-second frame capture through an installed PresentMon console executable
 - Optional, user-controlled in-app live FPS and game/system memory counters
 - Per-game dedicated VRAM usage when Windows exposes a usable GPU process counter
@@ -30,13 +34,32 @@ reversible optimization, built with C#, WPF, and .NET 9.
 - Optional click-through in-game FPS overlay (borderless/windowed games)
 - Searchable game-process picker, capture countdown, clear empty states, and consistent dark navigation
 
+## Profiles
+
+| Profile | Power plan | Game Mode | Selected game's CPU priority |
+| --- | --- | --- | --- |
+| Maximum FPS | High / Ultimate Performance | On | Above normal |
+| Low Latency | High / Ultimate Performance | On | High |
+| Stable FPS | Unchanged (PCAnalyzer's change undone) | On | Above normal |
+| Balanced | Unchanged (PCAnalyzer's change undone) | On | Normal (PCAnalyzer's change undone) |
+
+The game is the one picked in Live Monitor or Game Benchmark (a recognized running game
+is picked automatically). Without a selected game the priority step is skipped.
+
 ## Safety
 
-This version does not stop services or user processes, run a shell, write Registry
-values, disable security features, or perform RAM cleaning. The only supported
-Windows modification is selecting an already-installed performance power scheme
-on a battery-less system when the user explicitly applies Maximum FPS. PCAnalyzer
-stores the exact previous scheme before the change and can restore it.
+This version does not stop services or user processes, disable security features, or
+perform RAM cleaning. Changes happen only when you press **Apply profile**:
+
+- The power plan is switched only on battery-less (desktop) systems. The previous plan
+  is saved; a High performance plan that PCAnalyzer had to create is deleted on Restore.
+- Game Mode is the per-user `HKCU\Software\Microsoft\GameBar\AutoGameModeEnabled`
+  value, the same switch as Settings > Gaming > Game Mode. The previous value is saved.
+- The game's priority is raised to Above normal or High, never Realtime, and resets
+  when the game exits. Games whose anti-cheat blocks this are reported, not forced.
+
+**Restore** puts back every saved value and leaves alone anything changed outside
+PCAnalyzer. None of these steps need administrator rights.
 Capturing frames starts PresentMon for the selected process; canceling stops only that
 capture helper, never the game. Raw CSV captures and history stay under the user's
 local PCAnalyzer application-data folder.
@@ -84,7 +107,9 @@ also refuses to compare different measurement bases or materially different
 rendering durations. Results
 are observational, not proof that the profile alone caused a change; scene,
 temperature, shader compilation, and background activity can affect a run.
-PresentMon may require Windows Performance Log Users permission. No result is
+PresentMon needs administrator rights or membership in the Windows
+**Performance Log Users** group (add the account in Computer Management > Local Users
+and Groups, then sign out and back in). No result is
 fabricated if capture fails or too few frames were recorded.
 
 ## Live Monitor
@@ -108,8 +133,8 @@ PCAnalyzer.Verification/bin/Release/net9.0-windows/PCAnalyzer.Verification.exe
 
 ## Next milestone
 
-Add richer GPU utilization telemetry and an explanation of likely CPU or GPU
-bottlenecks (the captures already record CPU and GPU busy time per frame).
+Add richer GPU utilization telemetry over time (the bottleneck verdict currently uses
+per-capture averages of CPU and GPU busy time).
 
 ## Branding
 
